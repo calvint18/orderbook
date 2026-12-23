@@ -10,34 +10,45 @@ bool crosses(Side side, Price limit, Price resting) {
   return side == Side::Buy ? resting <= limit : resting >= limit;
 }
 
-}  // namespace
-
-Result OrderBook::add(OrderId id, Side side, OrderType type, Price price, Quantity quantity) {
-  if (quantity == 0) return {.status = Status::InvalidQuantity, .trades = {}};
-  if (index_.find(id) != kNone) return {.status = Status::DuplicateId, .trades = {}};
-  return execute(id, side, type, price, quantity);
+bool crosses(const NewOrder& taker, Price resting) {
+  return taker.type == OrderType::Market || crosses(taker.side, taker.price, resting);
 }
 
-Result OrderBook::execute(OrderId id, Side side, OrderType type, Price price,
-                          Quantity quantity) {
-  trades_.clear();
+bool is_self_trade(const NewOrder& taker, TraderId maker) {
+  return taker.trader != 0 && taker.trader == maker;
+}
+
+Result reject(Status status) {
   Result result;
-  if (type == OrderType::PostOnly && would_cross(side, price)) {
-    result.status = Status::WouldCross;
-    return result;
-  }
-  if (type == OrderType::FOK && !can_fill(side, price, quantity)) {
-    result.status = Status::Unfillable;
-    return result;
-  }
+  result.status = status;
+  return result;
+}
 
-  Quantity remaining = quantity;
-  match(id, side, type == OrderType::Market, price, remaining);
-  result.filled = quantity - remaining;
+}  // namespace
+
+Result OrderBook::add(const NewOrder& order) {
+  if (order.quantity == 0) return reject(Status::InvalidQuantity);
+  if (index_.find(order.id) != kNone) return reject(Status::DuplicateId);
+  return execute(order);
+}
+
+Result OrderBook::execute(const NewOrder& order) {
+  trades_.clear();
+  cancelled_.clear();
+  if (order.type == OrderType::PostOnly && would_cross(order.side, order.price)) {
+    return reject(Status::WouldCross);
+  }
+  if (order.type == OrderType::FOK && !can_fill(order)) return reject(Status::Unfillable);
+
+  Result result;
+  const Quantity remaining = match(order, result.self_trade);
+  result.filled = order.quantity - remaining;
   result.trades = trades_;
+  result.cancelled = cancelled_;
 
-  if (remaining > 0 && (type == OrderType::Limit || type == OrderType::PostOnly)) {
-    rest(id, side, price, remaining, type == OrderType::PostOnly);
+  const bool may_rest = order.type == OrderType::Limit || order.type == OrderType::PostOnly;
+  if (remaining > 0 && may_rest && !result.self_trade) {
+    rest(order, remaining);
     result.resting = remaining;
   }
   return result;
@@ -51,23 +62,30 @@ Status OrderBook::cancel(OrderId id) {
 }
 
 Result OrderBook::modify(OrderId id, Price price, Quantity quantity) {
-  if (quantity == 0) return {.status = Status::InvalidQuantity, .trades = {}};
+  if (quantity == 0) return reject(Status::InvalidQuantity);
   const Slot slot = index_.find(id);
-  if (slot == kNone) return {.status = Status::UnknownOrder, .trades = {}};
+  if (slot == kNone) return reject(Status::UnknownOrder);
 
   Order& order = pool_[slot];
   if (price == order.price && quantity <= order.quantity) {
     levels_[order.level].quantity -= order.quantity - quantity;
     order.quantity = quantity;
-    return {.resting = quantity, .trades = {}};
+    Result result;
+    result.resting = quantity;
+    return result;
   }
-  const Side side = order.side;
-  const bool post_only = order.post_only;
-  if (post_only && would_cross(side, price)) {
-    return {.status = Status::WouldCross, .trades = {}};
-  }
+  if (order.post_only && would_cross(order.side, price)) return reject(Status::WouldCross);
+
+  NewOrder replacement;
+  replacement.id = id;
+  replacement.side = order.side;
+  replacement.type = order.post_only ? OrderType::PostOnly : OrderType::Limit;
+  replacement.price = price;
+  replacement.quantity = quantity;
+  replacement.trader = order.trader;
+  replacement.self_trade = order.self_trade;
   remove(slot);
-  return execute(id, side, post_only ? OrderType::PostOnly : OrderType::Limit, price, quantity);
+  return execute(replacement);
 }
 
 bool OrderBook::would_cross(Side side, Price price) const {
@@ -109,19 +127,28 @@ std::vector<LevelInfo> OrderBook::depth(Side side, std::size_t max_levels) const
   return out;
 }
 
-void OrderBook::match(OrderId taker, Side side, bool any_price, Price limit,
-                      Quantity& remaining) {
-  Ladder& resting = ladder(opposite(side));
-  while (remaining > 0 && !resting.empty()) {
+Quantity OrderBook::match(const NewOrder& order, bool& stopped) {
+  Ladder& resting = ladder(opposite(order.side));
+  Quantity remaining = order.quantity;
+  while (remaining > 0 && !stopped && !resting.empty()) {
     const auto [price, level_slot] = resting.back();
-    if (!any_price && !crosses(side, limit, price)) break;
+    if (!crosses(order, price)) break;
     Level& level = levels_[level_slot];
 
     while (remaining > 0 && level.head != kNone) {
       const Slot slot = level.head;
       Order& maker = pool_[slot];
+      if (is_self_trade(order, maker.trader)) {
+        if (order.self_trade == SelfTrade::CancelIncoming) {
+          stopped = true;
+          break;
+        }
+        cancelled_.push_back(maker.id);
+        unlink(slot);
+        continue;
+      }
       const Quantity traded = std::min(remaining, maker.quantity);
-      trades_.push_back({maker.id, taker, price, traded});
+      trades_.push_back({maker.id, order.id, price, traded});
       remaining -= traded;
       maker.quantity -= traded;
       level.quantity -= traded;
@@ -132,15 +159,27 @@ void OrderBook::match(OrderId taker, Side side, bool any_price, Price limit,
       resting.pop_back();
     }
   }
+  return remaining;
 }
 
-bool OrderBook::can_fill(Side side, Price limit, Quantity quantity) const {
-  const Ladder& resting = ladder(opposite(side));
+bool OrderBook::can_fill(const NewOrder& order) const {
+  const Ladder& resting = ladder(opposite(order.side));
   TotalQuantity available = 0;
   for (auto it = resting.rbegin(); it != resting.rend(); ++it) {
-    if (!crosses(side, limit, it->price)) break;
-    available += levels_[it->level].quantity;
-    if (available >= quantity) return true;
+    if (!crosses(order, it->price)) break;
+    const Level& level = levels_[it->level];
+    if (order.trader == 0) {
+      available += level.quantity;
+    } else {  // the trader's own orders do not count, so look at each one
+      for (Slot slot = level.head; slot != kNone; slot = pool_[slot].next) {
+        if (!is_self_trade(order, pool_[slot].trader)) {
+          available += pool_[slot].quantity;
+        } else if (order.self_trade == SelfTrade::CancelIncoming) {
+          return available >= order.quantity;
+        }
+      }
+    }
+    if (available >= order.quantity) return true;
   }
   return false;
 }
@@ -153,10 +192,10 @@ OrderBook::Ladder::iterator OrderBook::locate(Ladder& levels, Side side, Price p
   });
 }
 
-void OrderBook::rest(OrderId id, Side side, Price price, Quantity quantity, bool post_only) {
-  Ladder& refs = ladder(side);
-  auto it = locate(refs, side, price);
-  if (it == refs.end() || it->price != price) {
+void OrderBook::rest(const NewOrder& order, Quantity quantity) {
+  Ladder& refs = ladder(order.side);
+  auto it = locate(refs, order.side, order.price);
+  if (it == refs.end() || it->price != order.price) {
     Slot fresh;
     if (free_levels_.empty()) {
       fresh = static_cast<Slot>(levels_.size());
@@ -166,18 +205,21 @@ void OrderBook::rest(OrderId id, Side side, Price price, Quantity quantity, bool
       free_levels_.pop_back();
       levels_[fresh] = {};
     }
-    it = refs.insert(it, {price, fresh});
+    it = refs.insert(it, {order.price, fresh});
   }
   Level& level = levels_[it->level];
-  const Order order{id, price, quantity, it->level, level.tail, kNone, side, post_only};
+  const Order entry{order.id,   order.price, quantity,
+                    it->level,  level.tail,  kNone,
+                    order.trader, order.side, order.type == OrderType::PostOnly,
+                    order.self_trade};
   Slot slot;
   if (free_.empty()) {
     slot = static_cast<Slot>(pool_.size());
-    pool_.push_back(order);
+    pool_.push_back(entry);
   } else {
     slot = free_.back();
     free_.pop_back();
-    pool_[slot] = order;
+    pool_[slot] = entry;
   }
   if (level.tail == kNone) {
     level.head = slot;
@@ -187,7 +229,7 @@ void OrderBook::rest(OrderId id, Side side, Price price, Quantity quantity, bool
   level.tail = slot;
   level.quantity += quantity;
   ++level.orders;
-  index_.insert(id, slot);
+  index_.insert(order.id, slot);
 }
 
 void OrderBook::unlink(Slot slot) {

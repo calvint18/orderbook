@@ -6,6 +6,8 @@ price-time priority and no dependencies.
 - **Order types:** limit, market, IOC, FOK, post-only
 - **Cancel and modify:** reducing quantity at the same price keeps queue
   position; any other change loses it
+- **Self-trade prevention:** cancel the resting or the incoming order when both
+  belong to the same trader
 - **Prices** are integer ticks
 
 ## Build and test
@@ -53,4 +55,4 @@ most activity is, but slow for a book with a huge number of levels.
 - `fuzz_*`: random operations compared with a naive model after every step
 - `cli`: a scripted session against expected output
 
-The book is not thread-safe, and it does not do self-trade prevention.
+The book is not thread-safe.

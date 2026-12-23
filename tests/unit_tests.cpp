@@ -168,6 +168,42 @@ static void rejects_bad_input() {
   CHECK(b.add(1, Sell, Limit, 100, 5).ok());  // id reusable once gone
 }
 
+static void self_trade_prevention() {
+  const auto order = [](OrderId id, Side side, OrderType type, Quantity quantity,
+                        TraderId trader, SelfTrade policy) {
+    return NewOrder{id, side, type, 100, quantity, trader, policy};
+  };
+  const auto setup = [&] {
+    OrderBook b;
+    b.add(order(1, Sell, Limit, 5, 7, SelfTrade::CancelResting));
+    b.add(order(2, Sell, Limit, 5, 8, SelfTrade::CancelResting));
+    b.add(order(3, Sell, Limit, 5, 7, SelfTrade::CancelResting));
+    return b;
+  };
+  {
+    OrderBook b = setup();  // own orders 1 and 3 are cancelled, 2 trades
+    const Result r = b.add(order(4, Buy, Limit, 9, 7, SelfTrade::CancelResting));
+    CHECK((copy(r) == Trades{{2, 4, 100, 5}}));
+    CHECK(r.cancelled.size() == 2 && r.cancelled[0] == 1 && r.cancelled[1] == 3);
+    CHECK(r.resting == 4 && !r.self_trade && !b.best_ask());
+  }
+  {
+    OrderBook b = setup();  // stops at order 1 without trading or resting
+    const Result r = b.add(order(4, Buy, Limit, 9, 7, SelfTrade::CancelIncoming));
+    CHECK(r.ok() && r.self_trade && r.filled == 0 && r.resting == 0 && b.size() == 3);
+  }
+  {
+    OrderBook b = setup();  // own quantity does not count toward FOK
+    CHECK(b.add(order(4, Buy, FOK, 6, 7, SelfTrade::CancelResting)).status ==
+          Status::Unfillable);
+    CHECK(b.size() == 3);
+    CHECK(b.add(order(4, Buy, FOK, 5, 7, SelfTrade::CancelResting)).filled == 5);
+  }
+  OrderBook b;  // anonymous orders always trade
+  b.add(1, Sell, Limit, 100, 5);
+  CHECK(b.add(2, Buy, Limit, 100, 5).filled == 5);
+}
+
 static void copies_are_independent() {
   OrderBook original;
   original.add(1, Buy, Limit, 100, 10);
@@ -220,8 +256,9 @@ int main() {
   modified_post_only_stays_post_only();
   level_totals_follow_every_change();
   rejects_bad_input();
+  self_trade_prevention();
   copies_are_independent();
   levels_stay_sorted();
   extreme_values();
-  std::cout << "17 unit tests passed\n";
+  std::cout << "18 unit tests passed\n";
 }

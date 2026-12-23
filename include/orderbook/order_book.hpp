@@ -13,6 +13,7 @@ namespace orderbook {
 using OrderId = std::uint64_t;
 using Price = std::int64_t;  // integer ticks, never floating point
 using Quantity = std::uint32_t;
+using TraderId = std::uint32_t;
 using TotalQuantity = std::uint64_t;  // sums of Quantity
 
 enum class Side : std::uint8_t { Buy, Sell };
@@ -27,6 +28,12 @@ enum class OrderType : std::uint8_t {
   PostOnly,  // rest only; rejected if it would match
 };
 
+// What to do when an order meets a resting order from the same trader.
+enum class SelfTrade : std::uint8_t {
+  CancelResting,   // cancel the older order and keep matching
+  CancelIncoming,  // stop matching and cancel the rest of the new order
+};
+
 enum class Status : std::uint8_t {
   Accepted,
   InvalidQuantity,
@@ -34,6 +41,16 @@ enum class Status : std::uint8_t {
   UnknownOrder,
   WouldCross,    // PostOnly that would have matched
   Unfillable,    // FOK without enough liquidity
+};
+
+struct NewOrder {
+  OrderId id = 0;
+  Side side = Side::Buy;
+  OrderType type = OrderType::Limit;
+  Price price = 0;  // ignored for Market
+  Quantity quantity = 0;
+  TraderId trader = 0;  // 0 means anonymous: never treated as a self-trade
+  SelfTrade self_trade = SelfTrade::CancelResting;
 };
 
 struct Trade {
@@ -51,6 +68,10 @@ struct Result {
   // Points into the book: valid until its next add or modify, so copy the
   // trades to keep them longer.
   std::span<const Trade> trades;
+  // Resting orders removed by self-trade prevention; same lifetime.
+  std::span<const OrderId> cancelled;
+  // True if self-trade prevention cancelled the rest of this order.
+  bool self_trade = false;
   bool ok() const { return status == Status::Accepted; }
 };
 
@@ -72,9 +93,17 @@ struct OrderInfo {
 // Not thread-safe: use one book per thread, or serialize access.
 class OrderBook {
  public:
-  // `price` is ignored for Market orders. An id may be reused once its order
-  // has left the book.
-  Result add(OrderId id, Side side, OrderType type, Price price, Quantity quantity);
+  // An id may be reused once its order has left the book.
+  Result add(const NewOrder& order);
+  Result add(OrderId id, Side side, OrderType type, Price price, Quantity quantity) {
+    NewOrder order;
+    order.id = id;
+    order.side = side;
+    order.type = type;
+    order.price = price;
+    order.quantity = quantity;
+    return add(order);
+  }
 
   Status cancel(OrderId id);
 
@@ -116,8 +145,10 @@ class OrderBook {
     Slot level;
     Slot prev;
     Slot next;
+    TraderId trader;
     Side side;
     bool post_only;
+    SelfTrade self_trade;
   };
 
   struct LevelRef {
@@ -132,11 +163,13 @@ class OrderBook {
   const Ladder& ladder(Side side) const { return side == Side::Buy ? bids_ : asks_; }
   static Ladder::iterator locate(Ladder& levels, Side side, Price price);
 
-  Result execute(OrderId id, Side side, OrderType type, Price price, Quantity quantity);
-  void match(OrderId taker, Side side, bool any_price, Price limit, Quantity& remaining);
-  bool can_fill(Side side, Price limit, Quantity quantity) const;
+  Result execute(const NewOrder& order);
+  // Returns the unfilled quantity; sets `stopped` if self-trade prevention
+  // cancelled it.
+  Quantity match(const NewOrder& order, bool& stopped);
+  bool can_fill(const NewOrder& order) const;
   bool would_cross(Side side, Price price) const;
-  void rest(OrderId id, Side side, Price price, Quantity quantity, bool post_only);
+  void rest(const NewOrder& order, Quantity quantity);
   void unlink(Slot slot);  // removes from its level only; the level may be left empty
   void remove(Slot slot);
 
@@ -147,7 +180,9 @@ class OrderBook {
   std::vector<Order> pool_;
   std::vector<Slot> free_;
   IdMap index_;
-  std::vector<Trade> trades_;  // from the latest call; reused to avoid allocating
+  // From the latest call; reused to avoid allocating.
+  std::vector<Trade> trades_;
+  std::vector<OrderId> cancelled_;
 };
 
 }  // namespace orderbook
