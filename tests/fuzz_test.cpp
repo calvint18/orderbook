@@ -48,7 +48,7 @@ class NaiveBook {
     }
     r.filled = quantity - left;
     if (left > 0 && (type == OrderType::Limit || type == OrderType::PostOnly)) {
-      orders_.push_back({id, side, price, left});
+      orders_.push_back({id, side, price, left, type == OrderType::PostOnly});
       r.resting = left;
     }
     return r;
@@ -70,9 +70,13 @@ class NaiveBook {
       e->quantity = r.resting = quantity;
       return r;
     }
-    const Side side = e->side;
+    const Entry old = *e;
+    const auto type = old.post_only ? OrderType::PostOnly : OrderType::Limit;
+    const std::vector<Entry> before = orders_;
     cancel(id);
-    return add(id, side, OrderType::Limit, price, quantity);
+    r = add(id, old.side, type, price, quantity);
+    if (!r.ok()) orders_ = before;
+    return r;
   }
 
   std::vector<LevelInfo> depth(Side side) const {
@@ -94,6 +98,7 @@ class NaiveBook {
     Side side;
     Price price;
     Quantity quantity;
+    bool post_only;
   };
   const std::vector<Entry>& orders() const { return orders_; }
 
@@ -122,10 +127,14 @@ void check_same(const Result& a, const Result& b) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  const unsigned seeds = argc > 1 ? static_cast<unsigned>(std::stoul(argv[1])) : 100;
+  const auto arg = [&](int i, unsigned fallback) {
+    return argc > i ? static_cast<unsigned>(std::stoul(argv[i])) : fallback;
+  };
+  const unsigned seeds = arg(1, 100);
+  const unsigned first = arg(2, 0);
   constexpr int kSteps = 3000;
   std::size_t trades = 0;
-  for (unsigned seed = 0; seed < seeds; ++seed) {
+  for (unsigned seed = first; seed < first + seeds; ++seed) {
     std::mt19937 rng(seed);
     const auto pick = [&](int lo, int hi) {
       return std::uniform_int_distribution<int>(lo, hi)(rng);

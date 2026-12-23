@@ -21,12 +21,9 @@ Result OrderBook::add(OrderId id, Side side, OrderType type, Price price, Quanti
 Result OrderBook::execute(OrderId id, Side side, OrderType type, Price price,
                           Quantity quantity) {
   Result result;
-  if (type == OrderType::PostOnly) {
-    const auto opposite = side == Side::Buy ? best_ask() : best_bid();
-    if (opposite && crosses(side, price, *opposite)) {
-      result.status = Status::WouldCross;
-      return result;
-    }
+  if (type == OrderType::PostOnly && would_cross(side, price)) {
+    result.status = Status::WouldCross;
+    return result;
   }
   if (type == OrderType::FOK) {
     const bool fillable = side == Side::Buy ? can_fill(asks_, side, price, quantity)
@@ -47,7 +44,7 @@ Result OrderBook::execute(OrderId id, Side side, OrderType type, Price price,
   result.filled = quantity - remaining;
 
   if (remaining > 0 && (type == OrderType::Limit || type == OrderType::PostOnly)) {
-    rest(id, side, price, remaining);
+    rest(id, side, price, remaining, type == OrderType::PostOnly);
     result.resting = remaining;
   }
   return result;
@@ -73,8 +70,17 @@ Result OrderBook::modify(OrderId id, Price price, Quantity quantity) {
     return {.resting = quantity, .trades = {}};
   }
   const Side side = order.side;
+  const bool post_only = order.post_only;
+  if (post_only && would_cross(side, price)) {
+    return {.status = Status::WouldCross, .trades = {}};
+  }
   remove(slot);
-  return execute(id, side, OrderType::Limit, price, quantity);
+  return execute(id, side, post_only ? OrderType::PostOnly : OrderType::Limit, price, quantity);
+}
+
+bool OrderBook::would_cross(Side side, Price price) const {
+  const auto opposite = side == Side::Buy ? best_ask() : best_bid();
+  return opposite && crosses(side, price, *opposite);
 }
 
 std::optional<Price> OrderBook::best_bid() const {
@@ -144,9 +150,9 @@ bool OrderBook::can_fill(const Levels& levels, Side side, Price limit, Quantity 
   return false;
 }
 
-void OrderBook::rest(OrderId id, Side side, Price price, Quantity quantity) {
+void OrderBook::rest(OrderId id, Side side, Price price, Quantity quantity, bool post_only) {
   Level& level = side == Side::Buy ? bids_[price] : asks_[price];
-  const Order order{id, price, &level, quantity, level.tail, kNone, side};
+  const Order order{id, price, &level, quantity, level.tail, kNone, side, post_only};
   Slot slot;
   if (free_.empty()) {
     slot = static_cast<Slot>(pool_.size());

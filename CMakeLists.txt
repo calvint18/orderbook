@@ -31,7 +31,11 @@ add_test(NAME unit COMMAND unit_tests)
 
 add_executable(fuzz_test tests/fuzz_test.cpp)
 target_link_libraries(fuzz_test PRIVATE orderbook)
-add_test(NAME fuzz COMMAND fuzz_test)
+# Independent seed ranges, so that `ctest -j` can run them side by side.
+foreach(shard RANGE 3)
+  math(EXPR first "${shard} * 25")
+  add_test(NAME fuzz_${shard} COMMAND fuzz_test 25 ${first})
+endforeach()
 
 add_test(NAME cli COMMAND ${CMAKE_COMMAND}
   -DCLI=$<TARGET_FILE:orderbook_cli> -DDIR=${CMAKE_SOURCE_DIR}/tests

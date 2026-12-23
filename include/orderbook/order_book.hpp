@@ -76,7 +76,8 @@ class OrderBook {
 
   // Sets a resting order's price and open quantity. Reducing quantity at the
   // same price keeps time priority. Any other change sends the order to the
-  // back of its queue, and a new price may match immediately.
+  // back of its queue, and a new price may match immediately. A post-only
+  // order stays post-only: if the change would match, it is left as it was.
   Result modify(OrderId id, Price price, Quantity quantity);
 
   std::optional<Price> best_bid() const;
@@ -107,6 +108,7 @@ class OrderBook {
     Slot prev;
     Slot next;
     Side side;
+    bool post_only;
   };
 
   using Bids = std::map<Price, Level, std::greater<>>;
@@ -118,7 +120,8 @@ class OrderBook {
              Quantity& remaining, std::vector<Trade>& trades);
   template <class Levels>
   static bool can_fill(const Levels& levels, Side side, Price limit, Quantity quantity);
-  void rest(OrderId id, Side side, Price price, Quantity quantity);
+  void rest(OrderId id, Side side, Price price, Quantity quantity, bool post_only);
+  bool would_cross(Side side, Price price) const;
   void unlink(Slot slot);  // removes from its level only; the level may be left empty
   void erase_level(Side side, Price price);
   void remove(Slot slot);

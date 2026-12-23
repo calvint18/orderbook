@@ -129,6 +129,31 @@ static void modify_can_match() {
   CHECK((r.resting == 6 && b.find(1) == OrderInfo{Buy, 101, 6}));
 }
 
+static void modified_post_only_stays_post_only() {
+  OrderBook b;
+  b.add(1, Buy, PostOnly, 99, 10);
+  b.add(2, Sell, Limit, 101, 4);
+  CHECK(b.modify(1, 101, 10).status == Status::WouldCross);
+  CHECK((b.find(1) == OrderInfo{Buy, 99, 10}));  // untouched
+  CHECK(b.modify(1, 100, 10).resting == 10);
+  CHECK(b.modify(1, 101, 10).status == Status::WouldCross);  // still post-only
+}
+
+static void level_totals_follow_every_change() {
+  OrderBook b;
+  b.add(1, Sell, Limit, 100, 10);
+  b.add(2, Sell, Limit, 100, 10);
+  b.add(3, Buy, Limit, 100, 4);
+  CHECK((b.depth(Sell) == Levels{{100, 16, 2}}));  // partial fill
+  b.add(4, Buy, Limit, 100, 8);
+  CHECK((b.depth(Sell) == Levels{{100, 8, 1}}));  // full fill plus partial
+  b.modify(2, 100, 5);
+  CHECK((b.depth(Sell) == Levels{{100, 5, 1}}));
+  b.add(5, Sell, Limit, 100, 1);
+  b.cancel(2);
+  CHECK((b.depth(Sell) == Levels{{100, 1, 1}}));
+}
+
 static void rejects_bad_input() {
   OrderBook b;
   CHECK(b.add(1, Buy, Limit, 100, 0).status == Status::InvalidQuantity);
@@ -166,7 +191,9 @@ int main() {
   cancel_from_every_queue_position();
   modify_priority_rules();
   modify_can_match();
+  modified_post_only_stays_post_only();
+  level_totals_follow_every_change();
   rejects_bad_input();
   extreme_values();
-  std::cout << "13 unit tests passed\n";
+  std::cout << "15 unit tests passed\n";
 }

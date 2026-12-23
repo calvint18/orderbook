@@ -12,7 +12,7 @@ price-time priority and no dependencies.
 
 ```sh
 cmake -B build && cmake --build build -j
-ctest --test-dir build --output-on-failure
+ctest --test-dir build -j4 --output-on-failure
 ./build/orderbook_bench
 ```
 
@@ -46,7 +46,7 @@ map finds an order by id.
 ## Tests
 
 - `unit`: each rule and edge case
-- `fuzz`: random operations compared with a naive model after every step
+- `fuzz_*`: random operations compared with a naive model after every step
 - `cli`: a scripted session against expected output
 
 The book is not thread-safe, and it does not do self-trade prevention.
