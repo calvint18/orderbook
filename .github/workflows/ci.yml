@@ -1,0 +1,27 @@
+name: ci
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc, compiler: g++, options: "" }
+          - { name: clang, compiler: clang++, options: "" }
+          - { name: sanitizers, compiler: g++, options: "-DORDERBOOK_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug" }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -B build -DORDERBOOK_WERROR=ON -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} ${{ matrix.options }}
+      - run: cmake --build build -j4
+      - run: ctest --test-dir build -j4 --output-on-failure
+      - name: Longer random test with new seeds
+        run: ./build/fuzz_test 100 ${{ github.run_number }}000

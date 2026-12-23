@@ -331,6 +331,16 @@ static void copies_are_independent() {
   CHECK(original.size() == 1 && duplicate.depth(Buy).empty());
 }
 
+static void moved_from_book_is_usable() {
+  OrderBook b;
+  for (OrderId id = 1; id <= 100; ++id) b.add(id, Buy, Limit, 100, 1);
+  const OrderBook target = std::move(b);
+  CHECK(target.size() == 100);
+  CHECK(b.size() == 0 && !b.find(1));  // NOLINT: reuse after move is the point
+  for (OrderId id = 1; id <= 100; ++id) CHECK(b.add(id, Sell, Limit, 100, 1).resting == 1);
+  CHECK(b.size() == 100);
+}
+
 static void levels_stay_sorted() {
   OrderBook b;
   OrderId id = 1;
@@ -382,7 +392,8 @@ int main() {
   iceberg_reduces_hidden_part_first();
   iceberg_display_limits();
   copies_are_independent();
+  moved_from_book_is_usable();
   levels_stay_sorted();
   extreme_values();
-  std::cout << "26 unit tests passed\n";
+  std::cout << "27 unit tests passed\n";
 }

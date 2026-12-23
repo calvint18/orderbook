@@ -46,10 +46,12 @@ double time_ns_per_op(OrderBook& book, const std::vector<Op>& ops) {
          static_cast<double>(ops.size());
 }
 
-void report(const char* name, const std::vector<Op>& setup, const std::vector<Op>& ops) {
+void report(const char* name, const std::vector<Op>& setup, const std::vector<Op>& ops,
+            std::size_t reserved = 2 * kOrders) {
   std::vector<double> runs;
   for (int i = -1; i < kRepeats; ++i) {
     OrderBook book;
+    book.reserve(reserved);
     for (const Op& op : setup) apply(book, op);
     const double ns = time_ns_per_op(book, ops);
     if (i >= 0) runs.push_back(ns);  // run -1 is the warm-up
@@ -80,6 +82,7 @@ std::vector<Op> mixed_flow(std::mt19937_64& rng) {
 
 void latency(const std::vector<Op>& ops) {
   OrderBook book;
+  book.reserve(2 * kOrders);
   std::vector<std::int64_t> ns;
   ns.reserve(ops.size());
   for (const Op& op : ops) {
@@ -121,6 +124,7 @@ int main() {
   }
 
   report("add", {}, adds);
+  report("growing", {}, adds, 0);  // the same adds without reserve()
   report("cancel", adds, cancels);
   report("match", asks, takes);
   const std::vector<Op> mixed = mixed_flow(rng);

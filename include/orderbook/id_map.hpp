@@ -16,6 +16,18 @@ class IdMap {
   using Value = std::uint32_t;
   static constexpr Value kNone = UINT32_MAX;  // not storable; means "absent"
 
+  IdMap() = default;
+  IdMap(const IdMap&) = default;
+  IdMap& operator=(const IdMap&) = default;
+  // The default moves would leave size_ behind without its entries.
+  IdMap(IdMap&& other) noexcept
+      : entries_(std::exchange(other.entries_, {})), size_(std::exchange(other.size_, 0)) {}
+  IdMap& operator=(IdMap&& other) noexcept {
+    entries_ = std::exchange(other.entries_, {});
+    size_ = std::exchange(other.size_, 0);
+    return *this;
+  }
+
   std::size_t size() const { return size_; }
 
   Value find(Key key) const {

@@ -83,6 +83,13 @@ through a sweep. Triggered stops run after the order that set them off: buys
 first, nearest stop price first, oldest first. Stops they trigger in turn join
 the end of the queue.
 
+### Memory
+
+Call `reserve()` with the expected number of resting orders. Without it, a book
+that is filling up copies its tables as they grow, which makes adding an order
+much slower on average and causes occasional long pauses. `orderbook_bench`
+reports both cases (`add` and `growing`).
+
 ## Tests
 
 - `unit`: each rule and edge case
