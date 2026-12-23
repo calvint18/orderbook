@@ -15,7 +15,8 @@ if(ORDERBOOK_SANITIZE)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
-add_library(orderbook src/order_book.cpp src/itch.cpp)
+add_library(orderbook
+  src/exchange.cpp src/itch.cpp src/journal.cpp src/order_book.cpp)
 target_include_directories(orderbook PUBLIC include)
 
 add_executable(orderbook_cli src/main.cpp)
@@ -39,6 +40,10 @@ add_test(NAME id_map COMMAND id_map_test)
 add_executable(itch_test tests/itch_test.cpp)
 target_link_libraries(itch_test PRIVATE orderbook)
 add_test(NAME itch COMMAND itch_test)
+
+add_executable(journal_test tests/journal_test.cpp)
+target_link_libraries(journal_test PRIVATE orderbook)
+add_test(NAME journal COMMAND journal_test)
 
 add_executable(fuzz_test tests/fuzz_test.cpp)
 target_link_libraries(fuzz_test PRIVATE orderbook)

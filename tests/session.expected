@@ -3,8 +3,8 @@ ok filled=0 resting=30
 ok filled=0 resting=40
 ask       102          30  (1)
 ask       101          50  (1)
----
 bid        99          40  (1)
+ok
 trade 50 @ 101 (maker 1, taker 4)
 ok filled=50 resting=10
 rejected: post-only order would match
@@ -16,7 +16,19 @@ ok cancelled
 rejected: no such order
 error: bad command (try help)
 error: bad command (try help)
-error: bad command (try help)
 ask       102          20  (1)
----
 bid       101          10  (1)
+ok
+ok filled=0 resting=1
+bid         7           1  (1)
+ok
+rejected: no such symbol
+ok waiting
+triggered 9
+trade 3 @ 101 (maker 4, taker 10)
+trade 4 @ 101 (maker 4, taker 9)
+ok filled=3 resting=0
+ok filled=0 resting=9
+trade 20 @ 102 (maker 2, taker 12)
+self-trade: cancelled 11
+ok filled=20 resting=5

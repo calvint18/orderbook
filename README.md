@@ -1,7 +1,8 @@
 # orderbook
 
-A single-instrument limit order book and matching engine in C++20, with
+A limit order book and matching engine in C++20, with
 price-time priority and no dependencies.
+`OrderBook` handles one instrument; `Exchange` keeps one per symbol.
 
 - **Order types:** limit, market, IOC, FOK, post-only, stop,
   stop-limit, and iceberg (limit orders that show only part of their size)
@@ -25,14 +26,16 @@ Add `-DORDERBOOK_SANITIZE=ON` to build with ASan and UBSan.
 
 ```
 $ ./build/orderbook_cli
-limit 1 sell 101 50
+limit ABC 1 sell 101 50
 ok filled=0 resting=50
-limit 2 buy 101 60
+limit ABC 2 buy 101 60
 trade 50 @ 101 (maker 1, taker 2)
 ok filled=50 resting=10
 ```
 
-Type `help` for all commands.
+Type `help` for all commands. With `--journal <file>`, every command is on disk
+before its reply is printed, and restarting with the same file restores the
+books.
 
 ## Replay Nasdaq data
 
@@ -74,6 +77,8 @@ the end of the queue.
 - `fuzz_*`: random operations compared with a naive model after every step
 - `itch`: publishes a feed from the matching engine and checks that the replayed
   books match it after every event
+- `journal`: recovery after a cut at every byte, corruption, and equivalence of
+  the restored exchange
 - `cli`: a scripted session against expected output
 
 The book is not thread-safe.

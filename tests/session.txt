@@ -1,16 +1,22 @@
-# id side price qty
-limit 1 sell 101 50
-limit 2 sell 102 30
-limit 3 buy 99 40
-book
-limit 4 buy 101 60
-post 5 sell 101 5
-fok 6 buy 102 31
-market 7 buy 10
-modify 3 100 40
-cancel 3
-cancel 3
-limit 8 buy 100 -5
-limit 8 buy 100 5x
+# symbol, id, side, price, quantity
+limit ABC 1 sell 101 50
+limit ABC 2 sell 102 30
+limit ABC 3 buy 99 40
+book ABC
+limit ABC 4 buy 101 60
+post ABC 5 sell 101 5
+fok ABC 6 buy 102 31
+market ABC 7 buy 10
+modify ABC 3 100 40
+cancel ABC 3
+cancel ABC 3
+limit ABC 8 buy 100 5x
 nonsense
-book
+book ABC
+limit XYZ 1 buy 7 1
+book XYZ
+book NONE
+stop ABC 9 sell 101 4
+limit ABC 10 sell 101 3 trader=5
+limit ABC 11 sell 105 9 trader=5 display=3
+limit ABC 12 buy 105 25 trader=5
