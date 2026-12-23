@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "orderbook/id_map.hpp"
@@ -47,7 +48,9 @@ struct Result {
   Status status = Status::Accepted;
   Quantity filled = 0;
   Quantity resting = 0;  // quantity left on the book
-  std::vector<Trade> trades;
+  // Points into the book: valid until its next add or modify, so copy the
+  // trades to keep them longer.
+  std::span<const Trade> trades;
   bool ok() const { return status == Status::Accepted; }
 };
 
@@ -121,7 +124,7 @@ class OrderBook {
   Result execute(OrderId id, Side side, OrderType type, Price price, Quantity quantity);
   template <class Levels>
   void match(Levels& levels, OrderId taker, Side side, bool any_price, Price limit,
-             Quantity& remaining, std::vector<Trade>& trades);
+             Quantity& remaining);
   template <class Levels>
   static bool can_fill(const Levels& levels, Side side, Price limit, Quantity quantity);
   void rest(OrderId id, Side side, Price price, Quantity quantity, bool post_only);
@@ -135,6 +138,7 @@ class OrderBook {
   std::vector<Order> pool_;
   std::vector<Slot> free_;
   IdMap index_;
+  std::vector<Trade> trades_;  // from the latest call; reused to avoid allocating
 };
 
 }  // namespace orderbook

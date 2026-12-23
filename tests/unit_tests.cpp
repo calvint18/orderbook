@@ -9,6 +9,8 @@ using enum OrderType;
 using Trades = std::vector<Trade>;
 using Levels = std::vector<LevelInfo>;
 
+static Trades copy(const Result& r) { return {r.trades.begin(), r.trades.end()}; }
+
 static void rests_and_reports_depth() {
   OrderBook b;
   CHECK(!b.best_bid() && !b.best_ask());
@@ -30,7 +32,7 @@ static void price_then_time_priority() {
   b.add(2, Sell, Limit, 100, 5);
   b.add(3, Sell, Limit, 100, 5);
   const Result r = b.add(4, Buy, Limit, 101, 12);
-  CHECK((r.trades == Trades{{2, 4, 100, 5}, {3, 4, 100, 5}, {1, 4, 101, 2}}));
+  CHECK((copy(r) == Trades{{2, 4, 100, 5}, {3, 4, 100, 5}, {1, 4, 101, 2}}));
   CHECK(r.filled == 12 && r.resting == 0);
   CHECK(b.find(1)->quantity == 3 && b.size() == 1);
 }
@@ -40,7 +42,7 @@ static void sell_sweeps_bids_from_the_top() {
   b.add(1, Buy, Limit, 99, 5);
   b.add(2, Buy, Limit, 100, 5);
   const Result r = b.add(3, Sell, Limit, 99, 20);
-  CHECK((r.trades == Trades{{2, 3, 100, 5}, {1, 3, 99, 5}}));
+  CHECK((copy(r) == Trades{{2, 3, 100, 5}, {1, 3, 99, 5}}));
   CHECK(r.resting == 10 && b.best_ask() == 99 && !b.best_bid());
 }
 
@@ -49,7 +51,7 @@ static void partial_fill_keeps_priority() {
   b.add(1, Buy, Limit, 100, 10);
   b.add(2, Buy, Limit, 100, 10);
   b.add(3, Sell, Limit, 100, 4);
-  CHECK((b.add(4, Sell, Limit, 100, 8).trades == Trades{{1, 4, 100, 6}, {2, 4, 100, 2}}));
+  CHECK((copy(b.add(4, Sell, Limit, 100, 8)) == Trades{{1, 4, 100, 6}, {2, 4, 100, 2}}));
 }
 
 static void market_ignores_price_and_never_rests() {
@@ -98,7 +100,7 @@ static void cancel_from_every_queue_position() {
     for (OrderId id : ids) {
       if (id != victim) expected.push_back({id, 9, 100, 1});
     }
-    CHECK(b.add(9, Sell, Market, 0, 5).trades == expected);
+    CHECK(copy(b.add(9, Sell, Market, 0, 5)) == expected);
   }
   OrderBook b;
   b.add(1, Buy, Limit, 100, 1);
@@ -112,7 +114,7 @@ static void modify_priority_rules() {
     b.add(1, Buy, Limit, 100, 10);
     b.add(2, Buy, Limit, 100, 10);
     CHECK(b.modify(1, price, quantity).resting == quantity);
-    return b.add(9, Sell, Market, 0, 1).trades.at(0).maker;
+    return b.add(9, Sell, Market, 0, 1).trades.front().maker;
   };
   CHECK(first_maker(100, 4) == 1);   // smaller: keeps its place
   CHECK(first_maker(100, 10) == 1);  // unchanged: keeps its place
@@ -125,7 +127,7 @@ static void modify_can_match() {
   b.add(1, Buy, Limit, 99, 10);
   b.add(2, Sell, Limit, 101, 4);
   const Result r = b.modify(1, 101, 10);
-  CHECK((r.trades == Trades{{2, 1, 101, 4}}));
+  CHECK((copy(r) == Trades{{2, 1, 101, 4}}));
   CHECK((r.resting == 6 && b.find(1) == OrderInfo{Buy, 101, 6}));
 }
 
@@ -175,7 +177,7 @@ static void extreme_values() {
   b.add(2, Sell, Limit, pmax, qmax);
   CHECK(b.depth(Sell)[0].quantity == 2ull * qmax);  // no 32-bit wraparound
   b.add(3, Buy, Limit, pmin, 1);
-  CHECK(b.add(4, Sell, Market, 0, 1).trades.at(0).price == pmin);
+  CHECK(b.add(4, Sell, Market, 0, 1).trades.front().price == pmin);
   CHECK(b.add(5, Buy, Market, 0, qmax).filled == qmax);
 }
 

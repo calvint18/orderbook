@@ -20,6 +20,7 @@ Result OrderBook::add(OrderId id, Side side, OrderType type, Price price, Quanti
 
 Result OrderBook::execute(OrderId id, Side side, OrderType type, Price price,
                           Quantity quantity) {
+  trades_.clear();
   Result result;
   if (type == OrderType::PostOnly && would_cross(side, price)) {
     result.status = Status::WouldCross;
@@ -37,11 +38,12 @@ Result OrderBook::execute(OrderId id, Side side, OrderType type, Price price,
   Quantity remaining = quantity;
   const bool any_price = type == OrderType::Market;
   if (side == Side::Buy) {
-    match(asks_, id, side, any_price, price, remaining, result.trades);
+    match(asks_, id, side, any_price, price, remaining);
   } else {
-    match(bids_, id, side, any_price, price, remaining, result.trades);
+    match(bids_, id, side, any_price, price, remaining);
   }
   result.filled = quantity - remaining;
+  result.trades = trades_;
 
   if (remaining > 0 && (type == OrderType::Limit || type == OrderType::PostOnly)) {
     rest(id, side, price, remaining, type == OrderType::PostOnly);
@@ -123,7 +125,7 @@ std::vector<LevelInfo> OrderBook::depth(Side side, std::size_t max_levels) const
 
 template <class Levels>
 void OrderBook::match(Levels& levels, OrderId taker, Side side, bool any_price, Price limit,
-                      Quantity& remaining, std::vector<Trade>& trades) {
+                      Quantity& remaining) {
   while (remaining > 0 && !levels.empty()) {
     const auto best = levels.begin();
     const Price price = best->first;
@@ -134,7 +136,7 @@ void OrderBook::match(Levels& levels, OrderId taker, Side side, bool any_price, 
       const Slot slot = level.head;
       Order& maker = pool_[slot];
       const Quantity traded = std::min(remaining, maker.quantity);
-      trades.push_back({maker.id, taker, price, traded});
+      trades_.push_back({maker.id, taker, price, traded});
       remaining -= traded;
       maker.quantity -= traded;
       level.quantity -= traded;

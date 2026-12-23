@@ -16,6 +16,7 @@ class NaiveBook {
  public:
   Result add(OrderId id, Side side, OrderType type, Price price, Quantity quantity) {
     Result r;
+    trades_.clear();
     if (quantity == 0) r.status = Status::InvalidQuantity;
     else if (find(id)) r.status = Status::DuplicateId;
     if (!r.ok()) return r;
@@ -41,12 +42,13 @@ class NaiveBook {
       }
       if (best == orders_.end()) break;
       const Quantity n = std::min(left, best->quantity);
-      r.trades.push_back({best->id, id, best->price, n});
+      trades_.push_back({best->id, id, best->price, n});
       left -= n;
       best->quantity -= n;
       if (best->quantity == 0) orders_.erase(best);
     }
     r.filled = quantity - left;
+    r.trades = trades_;
     if (left > 0 && (type == OrderType::Limit || type == OrderType::PostOnly)) {
       orders_.push_back({id, side, price, left, type == OrderType::PostOnly});
       r.resting = left;
@@ -115,13 +117,14 @@ class NaiveBook {
     return nullptr;
   }
   std::vector<Entry> orders_;
+  std::vector<Trade> trades_;
 };
 
 void check_same(const Result& a, const Result& b) {
   CHECK(a.status == b.status);
   CHECK(a.filled == b.filled);
   CHECK(a.resting == b.resting);
-  CHECK(a.trades == b.trades);
+  CHECK(std::ranges::equal(a.trades, b.trades));
 }
 
 }  // namespace
