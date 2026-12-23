@@ -1,0 +1,16 @@
+# id side price qty
+limit 1 sell 101 50
+limit 2 sell 102 30
+limit 3 buy 99 40
+book
+limit 4 buy 101 60
+post 5 sell 101 5
+fok 6 buy 102 31
+market 7 buy 10
+modify 3 100 40
+cancel 3
+cancel 3
+limit 8 buy 100 -5
+limit 8 buy 100 5x
+nonsense
+book

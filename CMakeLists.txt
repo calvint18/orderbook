@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.16)
+project(orderbook CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+option(ORDERBOOK_SANITIZE "Build with ASan and UBSan" OFF)
+add_compile_options(-Wall -Wextra -Wpedantic -Wshadow -Wconversion)
+if(ORDERBOOK_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+add_library(orderbook src/order_book.cpp)
+target_include_directories(orderbook PUBLIC include)
+
+add_executable(orderbook_cli src/main.cpp)
+target_link_libraries(orderbook_cli PRIVATE orderbook)
+
+add_executable(orderbook_bench bench/bench.cpp)
+target_link_libraries(orderbook_bench PRIVATE orderbook)
+
+enable_testing()
+add_executable(unit_tests tests/unit_tests.cpp)
+target_link_libraries(unit_tests PRIVATE orderbook)
+add_test(NAME unit COMMAND unit_tests)
+
+add_executable(fuzz_test tests/fuzz_test.cpp)
+target_link_libraries(fuzz_test PRIVATE orderbook)
+add_test(NAME fuzz COMMAND fuzz_test)
+
+add_test(NAME cli COMMAND ${CMAKE_COMMAND}
+  -DCLI=$<TARGET_FILE:orderbook_cli> -DDIR=${CMAKE_SOURCE_DIR}/tests
+  -P ${CMAKE_SOURCE_DIR}/tests/cli_test.cmake)

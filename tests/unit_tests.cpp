@@ -1,0 +1,172 @@
+#include <limits>
+
+#include "check.hpp"
+#include "orderbook/order_book.hpp"
+
+using namespace orderbook;
+using enum Side;
+using enum OrderType;
+using Trades = std::vector<Trade>;
+using Levels = std::vector<LevelInfo>;
+
+static void rests_and_reports_depth() {
+  OrderBook b;
+  CHECK(!b.best_bid() && !b.best_ask());
+  CHECK(b.add(1, Buy, Limit, 99, 10).resting == 10);
+  b.add(2, Buy, Limit, 100, 5);
+  b.add(3, Buy, Limit, 99, 7);
+  b.add(4, Sell, Limit, 102, 1);
+  b.add(5, Sell, Limit, 101, 2);
+  CHECK(b.best_bid() == 100 && b.best_ask() == 101);
+  CHECK((b.depth(Buy) == Levels{{100, 5, 1}, {99, 17, 2}}));
+  CHECK((b.depth(Sell) == Levels{{101, 2, 1}, {102, 1, 1}}));
+  CHECK((b.depth(Buy, 1) == Levels{{100, 5, 1}}));
+  CHECK(b.depth(Buy, 0).empty());
+}
+
+static void price_then_time_priority() {
+  OrderBook b;
+  b.add(1, Sell, Limit, 101, 5);
+  b.add(2, Sell, Limit, 100, 5);
+  b.add(3, Sell, Limit, 100, 5);
+  const Result r = b.add(4, Buy, Limit, 101, 12);
+  CHECK((r.trades == Trades{{2, 4, 100, 5}, {3, 4, 100, 5}, {1, 4, 101, 2}}));
+  CHECK(r.filled == 12 && r.resting == 0);
+  CHECK(b.find(1)->quantity == 3 && b.size() == 1);
+}
+
+static void sell_sweeps_bids_from_the_top() {
+  OrderBook b;
+  b.add(1, Buy, Limit, 99, 5);
+  b.add(2, Buy, Limit, 100, 5);
+  const Result r = b.add(3, Sell, Limit, 99, 20);
+  CHECK((r.trades == Trades{{2, 3, 100, 5}, {1, 3, 99, 5}}));
+  CHECK(r.resting == 10 && b.best_ask() == 99 && !b.best_bid());
+}
+
+static void partial_fill_keeps_priority() {
+  OrderBook b;
+  b.add(1, Buy, Limit, 100, 10);
+  b.add(2, Buy, Limit, 100, 10);
+  b.add(3, Sell, Limit, 100, 4);
+  CHECK((b.add(4, Sell, Limit, 100, 8).trades == Trades{{1, 4, 100, 6}, {2, 4, 100, 2}}));
+}
+
+static void market_ignores_price_and_never_rests() {
+  OrderBook b;
+  CHECK(b.add(9, Buy, Market, 0, 5).filled == 0 && b.size() == 0);
+  b.add(1, Sell, Limit, 100, 3);
+  b.add(2, Sell, Limit, 5000, 3);
+  const Result r = b.add(3, Buy, Market, 0, 10);
+  CHECK(r.ok() && r.filled == 6 && r.resting == 0 && b.size() == 0);
+}
+
+static void ioc_drops_remainder() {
+  OrderBook b;
+  b.add(1, Sell, Limit, 100, 3);
+  b.add(2, Sell, Limit, 101, 3);
+  const Result r = b.add(3, Buy, IOC, 100, 10);
+  CHECK(r.filled == 3 && r.resting == 0 && !b.best_bid() && b.size() == 1);
+}
+
+static void fok_is_all_or_nothing() {
+  OrderBook b;
+  b.add(1, Sell, Limit, 100, 3);
+  b.add(2, Sell, Limit, 101, 3);
+  CHECK(b.add(3, Buy, FOK, 100, 4).status == Status::Unfillable);
+  CHECK(b.add(3, Buy, FOK, 101, 7).status == Status::Unfillable);
+  CHECK((b.depth(Sell) == Levels{{100, 3, 1}, {101, 3, 1}}));
+  CHECK(b.add(3, Buy, FOK, 101, 6).filled == 6 && b.size() == 0);
+}
+
+static void post_only_never_takes() {
+  OrderBook b;
+  b.add(1, Sell, Limit, 100, 3);
+  CHECK(b.add(2, Buy, PostOnly, 100, 1).status == Status::WouldCross);
+  CHECK(b.add(2, Buy, PostOnly, 99, 1).resting == 1);
+  CHECK(b.add(3, Sell, PostOnly, 99, 1).status == Status::WouldCross);
+}
+
+static void cancel_from_every_queue_position() {
+  const std::vector<OrderId> ids{1, 2, 3};
+  for (OrderId victim : ids) {
+    OrderBook b;
+    for (OrderId id : ids) b.add(id, Buy, Limit, 100, 1);
+    CHECK(b.cancel(victim) == Status::Accepted);
+    CHECK(b.cancel(victim) == Status::UnknownOrder);
+    Trades expected;
+    for (OrderId id : ids) {
+      if (id != victim) expected.push_back({id, 9, 100, 1});
+    }
+    CHECK(b.add(9, Sell, Market, 0, 5).trades == expected);
+  }
+  OrderBook b;
+  b.add(1, Buy, Limit, 100, 1);
+  b.cancel(1);
+  CHECK(!b.best_bid() && b.depth(Buy).empty());
+}
+
+static void modify_priority_rules() {
+  const auto first_maker = [](Price price, Quantity quantity) {
+    OrderBook b;
+    b.add(1, Buy, Limit, 100, 10);
+    b.add(2, Buy, Limit, 100, 10);
+    CHECK(b.modify(1, price, quantity).resting == quantity);
+    return b.add(9, Sell, Market, 0, 1).trades.at(0).maker;
+  };
+  CHECK(first_maker(100, 4) == 1);   // smaller: keeps its place
+  CHECK(first_maker(100, 10) == 1);  // unchanged: keeps its place
+  CHECK(first_maker(100, 11) == 2);  // larger: back of the queue
+  CHECK(first_maker(99, 10) == 2);   // worse price
+}
+
+static void modify_can_match() {
+  OrderBook b;
+  b.add(1, Buy, Limit, 99, 10);
+  b.add(2, Sell, Limit, 101, 4);
+  const Result r = b.modify(1, 101, 10);
+  CHECK((r.trades == Trades{{2, 1, 101, 4}}));
+  CHECK((r.resting == 6 && b.find(1) == OrderInfo{Buy, 101, 6}));
+}
+
+static void rejects_bad_input() {
+  OrderBook b;
+  CHECK(b.add(1, Buy, Limit, 100, 0).status == Status::InvalidQuantity);
+  b.add(1, Buy, Limit, 100, 5);
+  CHECK(b.add(1, Sell, Limit, 100, 5).status == Status::DuplicateId);
+  CHECK(b.modify(1, 100, 0).status == Status::InvalidQuantity);
+  CHECK(b.modify(2, 100, 1).status == Status::UnknownOrder);
+  CHECK((b.find(1) == OrderInfo{Buy, 100, 5}));
+  b.cancel(1);
+  CHECK(b.add(1, Sell, Limit, 100, 5).ok());  // id reusable once gone
+}
+
+static void extreme_values() {
+  constexpr Quantity qmax = std::numeric_limits<Quantity>::max();
+  constexpr Price pmin = std::numeric_limits<Price>::min();
+  constexpr Price pmax = std::numeric_limits<Price>::max();
+  OrderBook b;
+  b.add(1, Sell, Limit, pmax, qmax);
+  b.add(2, Sell, Limit, pmax, qmax);
+  CHECK(b.depth(Sell)[0].quantity == 2ull * qmax);  // no 32-bit wraparound
+  b.add(3, Buy, Limit, pmin, 1);
+  CHECK(b.add(4, Sell, Market, 0, 1).trades.at(0).price == pmin);
+  CHECK(b.add(5, Buy, Market, 0, qmax).filled == qmax);
+}
+
+int main() {
+  rests_and_reports_depth();
+  price_then_time_priority();
+  sell_sweeps_bids_from_the_top();
+  partial_fill_keeps_priority();
+  market_ignores_price_and_never_rests();
+  ioc_drops_remainder();
+  fok_is_all_or_nothing();
+  post_only_never_takes();
+  cancel_from_every_queue_position();
+  modify_priority_rules();
+  modify_can_match();
+  rejects_bad_input();
+  extreme_values();
+  std::cout << "13 unit tests passed\n";
+}

@@ -1,0 +1,22 @@
+ok filled=0 resting=50
+ok filled=0 resting=30
+ok filled=0 resting=40
+ask       102          30  (1)
+ask       101          50  (1)
+---
+bid        99          40  (1)
+trade 50 @ 101 (maker 1, taker 4)
+ok filled=50 resting=10
+rejected: post-only order would match
+rejected: not enough liquidity to fill
+trade 10 @ 102 (maker 2, taker 7)
+ok filled=10 resting=0
+ok filled=0 resting=40
+ok cancelled
+rejected: no such order
+error: bad command (try help)
+error: bad command (try help)
+error: bad command (try help)
+ask       102          20  (1)
+---
+bid       101          10  (1)
