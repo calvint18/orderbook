@@ -14,7 +14,7 @@ bool crosses(Side side, Price limit, Price resting) {
 
 Result OrderBook::add(OrderId id, Side side, OrderType type, Price price, Quantity quantity) {
   if (quantity == 0) return {.status = Status::InvalidQuantity, .trades = {}};
-  if (index_.contains(id)) return {.status = Status::DuplicateId, .trades = {}};
+  if (index_.find(id) != kNone) return {.status = Status::DuplicateId, .trades = {}};
   return execute(id, side, type, price, quantity);
 }
 
@@ -51,18 +51,17 @@ Result OrderBook::execute(OrderId id, Side side, OrderType type, Price price,
 }
 
 Status OrderBook::cancel(OrderId id) {
-  const auto it = index_.find(id);
-  if (it == index_.end()) return Status::UnknownOrder;
-  remove(it->second);
+  const Slot slot = index_.find(id);
+  if (slot == kNone) return Status::UnknownOrder;
+  remove(slot);
   return Status::Accepted;
 }
 
 Result OrderBook::modify(OrderId id, Price price, Quantity quantity) {
   if (quantity == 0) return {.status = Status::InvalidQuantity, .trades = {}};
-  const auto it = index_.find(id);
-  if (it == index_.end()) return {.status = Status::UnknownOrder, .trades = {}};
+  const Slot slot = index_.find(id);
+  if (slot == kNone) return {.status = Status::UnknownOrder, .trades = {}};
 
-  const Slot slot = it->second;
   Order& order = pool_[slot];
   if (price == order.price && quantity <= order.quantity) {
     order.level->quantity -= order.quantity - quantity;
@@ -94,10 +93,16 @@ std::optional<Price> OrderBook::best_ask() const {
 }
 
 std::optional<OrderInfo> OrderBook::find(OrderId id) const {
-  const auto it = index_.find(id);
-  if (it == index_.end()) return std::nullopt;
-  const Order& order = pool_[it->second];
+  const Slot slot = index_.find(id);
+  if (slot == kNone) return std::nullopt;
+  const Order& order = pool_[slot];
   return OrderInfo{order.side, order.price, order.quantity};
+}
+
+void OrderBook::reserve(std::size_t orders) {
+  pool_.reserve(orders);
+  free_.reserve(orders);
+  index_.reserve(orders);
 }
 
 std::vector<LevelInfo> OrderBook::depth(Side side, std::size_t max_levels) const {
@@ -170,7 +175,7 @@ void OrderBook::rest(OrderId id, Side side, Price price, Quantity quantity, bool
   level.tail = slot;
   level.quantity += quantity;
   ++level.orders;
-  index_.emplace(id, slot);
+  index_.insert(id, slot);
 }
 
 void OrderBook::unlink(Slot slot) {

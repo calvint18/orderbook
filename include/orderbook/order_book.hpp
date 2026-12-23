@@ -5,8 +5,9 @@
 #include <functional>
 #include <map>
 #include <optional>
-#include <unordered_map>
 #include <vector>
+
+#include "orderbook/id_map.hpp"
 
 namespace orderbook {
 
@@ -83,14 +84,17 @@ class OrderBook {
   std::optional<Price> best_bid() const;
   std::optional<Price> best_ask() const;
   std::optional<OrderInfo> find(OrderId id) const;
+  // Allocates room for this many resting orders up front.
+  void reserve(std::size_t orders);
+
   std::size_t size() const { return index_.size(); }
 
   // Aggregated levels, best price first.
   std::vector<LevelInfo> depth(Side side, std::size_t max_levels = SIZE_MAX) const;
 
  private:
-  using Slot = std::uint32_t;
-  static constexpr Slot kNone = UINT32_MAX;
+  using Slot = IdMap::Value;
+  static constexpr Slot kNone = IdMap::kNone;
 
   struct Level {
     TotalQuantity quantity = 0;
@@ -130,7 +134,7 @@ class OrderBook {
   Asks asks_;
   std::vector<Order> pool_;
   std::vector<Slot> free_;
-  std::unordered_map<OrderId, Slot> index_;
+  IdMap index_;
 };
 
 }  // namespace orderbook

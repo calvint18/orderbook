@@ -29,6 +29,10 @@ add_executable(unit_tests tests/unit_tests.cpp)
 target_link_libraries(unit_tests PRIVATE orderbook)
 add_test(NAME unit COMMAND unit_tests)
 
+add_executable(id_map_test tests/id_map_test.cpp)
+target_link_libraries(id_map_test PRIVATE orderbook)
+add_test(NAME id_map COMMAND id_map_test)
+
 add_executable(fuzz_test tests/fuzz_test.cpp)
 target_link_libraries(fuzz_test PRIVATE orderbook)
 # Independent seed ranges, so that `ctest -j` can run them side by side.
