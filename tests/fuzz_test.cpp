@@ -14,13 +14,21 @@ using namespace orderbook;
 namespace {
 
 class NaiveBook {
-  using Entry = NewOrder;  // with `quantity` counting down
+  struct Entry : NewOrder {  // `quantity` counts down and includes hidden
+    Quantity shown;
+  };
 
  public:
   Result add(const NewOrder& order) {
     Result r;
     if (order.quantity == 0) r.status = Status::InvalidQuantity;
     else if (find(order.id) || find_stop(order.id) != stops_.end()) r.status = Status::DuplicateId;
+    else if (order.display &&
+             (order.quantity / order.display > kMaxIcebergSlices ||
+              order.type == OrderType::Market || order.type == OrderType::IOC ||
+              order.type == OrderType::FOK || order.type == OrderType::Stop)) {
+      r.status = Status::InvalidDisplay;
+    }
     if (!r.ok()) return r;
     if (order.type != OrderType::Stop && order.type != OrderType::StopLimit) return submit(order);
     if (last_ && reached(order, *last_)) return submit(activate(order));
@@ -81,17 +89,21 @@ class NaiveBook {
         orders_.erase(maker);
         continue;
       }
-      const Quantity n = std::min(left, maker->quantity);
+      const Quantity n = std::min(left, maker->shown);
       trades_.push_back({maker->id, order.id, maker->price, n});
       left -= n;
       maker->quantity -= n;
-      if (maker->quantity == 0) orders_.erase(maker);
+      maker->shown -= n;
+      if (maker->shown > 0) continue;
+      const Entry refill = *maker;  // leaves, and rejoins as the newest order
+      orders_.erase(maker);
+      if (refill.quantity > 0) rest(refill, refill.quantity);
     }
     r.filled = order.quantity - left;
     if (left > 0 && !r.self_trade &&
         (order.type == OrderType::Limit || order.type == OrderType::PostOnly)) {
-      orders_.push_back(order);
-      orders_.back().quantity = r.resting = left;
+      rest(order, left);
+      r.resting = left;
     }
     return r;
   }
@@ -112,6 +124,11 @@ class NaiveBook {
     if (!r.ok()) return r;
     if (e->price == price && quantity <= e->quantity) {
       e->quantity = r.resting = quantity;
+      e->shown = std::min(e->shown, quantity);
+      return r;
+    }
+    if (e->display && quantity / e->display > kMaxIcebergSlices) {
+      r.status = Status::InvalidDisplay;
       return r;
     }
     NewOrder replacement = *e;
@@ -129,7 +146,7 @@ class NaiveBook {
     for (const Entry& e : orders_) {
       if (e.side != side) continue;
       LevelInfo& level = levels.try_emplace(e.price, LevelInfo{e.price, 0, 0}).first->second;
-      level.quantity += e.quantity;
+      level.quantity += e.shown;
       ++level.orders;
     }
     std::vector<LevelInfo> out;
@@ -143,6 +160,11 @@ class NaiveBook {
   std::optional<Price> last_trade() const { return last_; }
 
  private:
+  void rest(const NewOrder& order, Quantity quantity) {
+    Entry entry{order, order.display ? std::min(order.display, quantity) : quantity};
+    entry.quantity = quantity;
+    orders_.push_back(entry);
+  }
   static bool reached(const NewOrder& stop, Price trade) {
     return stop.side == Side::Buy ? trade >= stop.stop_price : trade <= stop.stop_price;
   }
@@ -250,6 +272,7 @@ int main(int argc, char** argv) {
         const int roll = pick(0, 11);
         order.type = roll < 6 ? OrderType::Limit : static_cast<OrderType>(roll - 5);
         order.stop_price = pick(-8, 8);
+        order.display = pick(0, 2) ? 0 : static_cast<Quantity>(pick(1, 10));
         order.price = price;
         order.quantity = quantity;
         order.trader = static_cast<TraderId>(pick(0, 4));

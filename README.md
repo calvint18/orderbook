@@ -3,7 +3,8 @@
 A single-instrument limit order book and matching engine in C++20, with
 price-time priority and no dependencies.
 
-- **Order types:** limit, market, IOC, FOK, post-only, stop, stop-limit
+- **Order types:** limit, market, IOC, FOK, post-only, stop,
+  stop-limit, and iceberg (limit orders that show only part of their size)
 - **Cancel and modify:** reducing quantity at the same price keeps queue
   position; any other change loses it
 - **Self-trade prevention:** cancel the resting or the incoming order when both

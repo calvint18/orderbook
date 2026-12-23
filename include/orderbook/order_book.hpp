@@ -45,8 +45,13 @@ enum class Status : std::uint8_t {
   UnknownOrder,
   WouldCross,    // PostOnly that would have matched
   Unfillable,    // FOK without enough liquidity
+  InvalidDisplay, // too small, or on an order type that never rests
   NotModifiable, // waiting stop orders can only be cancelled
 };
+
+// An iceberg may be at most this many times its display size, which bounds the
+// number of trades that one order can cause.
+inline constexpr Quantity kMaxIcebergSlices = 1000;
 
 struct NewOrder {
   OrderId id = 0;
@@ -57,6 +62,7 @@ struct NewOrder {
   TraderId trader = 0;  // 0 means anonymous: never treated as a self-trade
   SelfTrade self_trade = SelfTrade::CancelResting;
   Price stop_price = 0;  // Stop and StopLimit: buys trigger at or above, sells at or below
+  Quantity display = 0;  // iceberg: show at most this much at a time; 0 shows everything
 };
 
 struct Trade {
@@ -87,7 +93,7 @@ struct Result {
 
 struct LevelInfo {
   Price price;
-  TotalQuantity quantity;
+  TotalQuantity quantity;  // displayed only
   std::size_t orders;
   bool operator==(const LevelInfo&) const = default;
 };
@@ -95,7 +101,7 @@ struct LevelInfo {
 struct OrderInfo {
   Side side;
   Price price;
-  Quantity quantity;
+  Quantity quantity;  // displayed plus hidden
   bool operator==(const OrderInfo&) const = default;
 };
 
@@ -143,7 +149,8 @@ class OrderBook {
   // Levels and orders live in pools and refer to each other by index, which
   // keeps them compact and makes a book safe to copy.
   struct Level {
-    TotalQuantity quantity = 0;
+    TotalQuantity quantity = 0;  // displayed
+    TotalQuantity hidden = 0;
     std::size_t orders = 0;
     Slot head = kNone;
     Slot tail = kNone;
@@ -154,6 +161,8 @@ class OrderBook {
     OrderId id;
     Price price;
     Quantity quantity;
+    Quantity hidden;
+    Quantity display;
     Slot level;
     Slot prev;
     Slot next;
@@ -200,7 +209,9 @@ class OrderBook {
   bool can_fill(const NewOrder& order) const;
   bool would_cross(Side side, Price price) const;
   void rest(const NewOrder& order, Quantity quantity);
-  void unlink(Slot slot);  // removes from its level only; the level may be left empty
+  void push_back(Slot slot);  // joins the queue of its level
+  void detach(Slot slot);     // leaves that queue, which may become empty
+  void unlink(Slot slot);     // detaches and frees the order
   void remove(Slot slot);
 
   Ladder bids_;

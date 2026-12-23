@@ -171,7 +171,7 @@ static void rejects_bad_input() {
 static void self_trade_prevention() {
   const auto order = [](OrderId id, Side side, OrderType type, Quantity quantity,
                         TraderId trader, SelfTrade policy) {
-    return NewOrder{id, side, type, 100, quantity, trader, policy, 0};
+    return NewOrder{id, side, type, 100, quantity, trader, policy, 0, 0};
   };
   const auto setup = [&] {
     OrderBook b;
@@ -275,6 +275,51 @@ static void stop_cancel_and_stop_limit() {
   CHECK((b.find(2) == OrderInfo{Buy, 101, 5}));  // rests instead of paying 105
 }
 
+static NewOrder iceberg(OrderId id, Quantity quantity, Quantity display) {
+  NewOrder order;
+  order.id = id;
+  order.side = Sell;
+  order.price = 100;
+  order.quantity = quantity;
+  order.display = display;
+  return order;
+}
+
+static void iceberg_shows_one_slice_at_a_time() {
+  OrderBook b;
+  CHECK(b.add(iceberg(1, 25, 10)).resting == 25);
+  b.add(2, Sell, Limit, 100, 5);
+  CHECK((b.depth(Sell) == Levels{{100, 15, 2}}));
+  CHECK((b.find(1) == OrderInfo{Sell, 100, 25}));
+  // The first slice trades, then the refill waits behind order 2.
+  CHECK((copy(b.add(3, Buy, Limit, 100, 17)) ==
+         Trades{{1, 3, 100, 10}, {2, 3, 100, 5}, {1, 3, 100, 2}}));
+  CHECK((b.depth(Sell) == Levels{{100, 8, 1}}));
+  CHECK(b.add(4, Buy, FOK, 100, 14).status == Status::Unfillable);
+  CHECK(b.add(4, Buy, FOK, 100, 13).filled == 13);  // FOK can reach hidden quantity
+  CHECK(b.size() == 0 && !b.best_ask());
+}
+
+static void iceberg_reduces_hidden_part_first() {
+  OrderBook b;
+  b.add(iceberg(1, 25, 10));
+  b.modify(1, 100, 12);
+  CHECK((b.depth(Sell) == Levels{{100, 10, 1}}) && b.find(1)->quantity == 12);
+  b.modify(1, 100, 4);
+  CHECK((b.depth(Sell) == Levels{{100, 4, 1}}));
+}
+
+static void iceberg_display_limits() {
+  OrderBook b;
+  CHECK(b.add(iceberg(1, 5000, 1)).status == Status::InvalidDisplay);
+  NewOrder market = iceberg(1, 10, 5);
+  market.type = Market;
+  CHECK(b.add(market).status == Status::InvalidDisplay);
+  CHECK(b.add(iceberg(1, 1000, 1)).ok());
+  CHECK(b.modify(1, 100, 5000).status == Status::InvalidDisplay);
+  CHECK(b.find(1)->quantity == 1000);
+}
+
 static void copies_are_independent() {
   OrderBook original;
   original.add(1, Buy, Limit, 100, 10);
@@ -333,8 +378,11 @@ int main() {
   stop_reached_mid_sweep_triggers();
   result_counts_fills_from_triggered_stops();
   stop_cancel_and_stop_limit();
+  iceberg_shows_one_slice_at_a_time();
+  iceberg_reduces_hidden_part_first();
+  iceberg_display_limits();
   copies_are_independent();
   levels_stay_sorted();
   extreme_values();
-  std::cout << "23 unit tests passed\n";
+  std::cout << "26 unit tests passed\n";
 }

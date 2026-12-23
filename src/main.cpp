@@ -26,6 +26,7 @@ const char* describe(Status status) {
     case Status::DuplicateId: return "order id already on the book";
     case Status::UnknownOrder: return "no such order";
     case Status::WouldCross: return "post-only order would match";
+    case Status::InvalidDisplay: return "invalid display size";
     case Status::NotModifiable: return "stop orders can only be cancelled";
     case Status::Unfillable: return "not enough liquidity to fill";
   }

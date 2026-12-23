@@ -28,6 +28,14 @@ NewOrder activated(NewOrder order) {
   return order;
 }
 
+bool valid_display(Quantity display, Quantity quantity) {
+  return display == 0 || quantity / display <= kMaxIcebergSlices;
+}
+
+bool may_rest(OrderType type) {
+  return type == OrderType::Limit || type == OrderType::PostOnly || type == OrderType::StopLimit;
+}
+
 Result reject(Status status) {
   Result result;
   result.status = status;
@@ -49,6 +57,10 @@ bool OrderBook::stop_reached(const NewOrder& order) const {
 Result OrderBook::add(const NewOrder& order) {
   if (order.quantity == 0) return reject(Status::InvalidQuantity);
   if (exists(order.id)) return reject(Status::DuplicateId);
+  if (!valid_display(order.display, order.quantity) ||
+      (order.display != 0 && !may_rest(order.type))) {
+    return reject(Status::InvalidDisplay);
+  }
   if (!is_stop(order)) return submit(order);
   if (stop_reached(order)) return submit(activated(order));
 
@@ -126,8 +138,7 @@ Result OrderBook::execute(const NewOrder& order) {
   const Quantity remaining = match(order, result.self_trade);
   result.filled = order.quantity - remaining;
 
-  const bool may_rest = order.type == OrderType::Limit || order.type == OrderType::PostOnly;
-  if (remaining > 0 && may_rest && !result.self_trade) {
+  if (remaining > 0 && may_rest(order.type) && !result.self_trade) {
     rest(order, remaining);
     result.resting = remaining;
   }
@@ -156,13 +167,19 @@ Result OrderBook::modify(OrderId id, Price price, Quantity quantity) {
   }
 
   Order& order = pool_[slot];
-  if (price == order.price && quantity <= order.quantity) {
-    levels_[order.level].quantity -= order.quantity - quantity;
-    order.quantity = quantity;
+  const Quantity open = order.quantity + order.hidden;
+  if (price == order.price && quantity <= open) {  // take from the hidden part first
+    const Quantity from_hidden = std::min(open - quantity, order.hidden);
+    const Quantity from_displayed = open - quantity - from_hidden;
+    order.hidden -= from_hidden;
+    order.quantity -= from_displayed;
+    levels_[order.level].hidden -= from_hidden;
+    levels_[order.level].quantity -= from_displayed;
     Result result;
     result.resting = quantity;
     return result;
   }
+  if (!valid_display(order.display, quantity)) return reject(Status::InvalidDisplay);
   if (order.post_only && would_cross(order.side, price)) return reject(Status::WouldCross);
 
   NewOrder replacement;
@@ -173,6 +190,7 @@ Result OrderBook::modify(OrderId id, Price price, Quantity quantity) {
   replacement.quantity = quantity;
   replacement.trader = order.trader;
   replacement.self_trade = order.self_trade;
+  replacement.display = order.display;
   remove(slot);
   return submit(replacement);
 }
@@ -196,7 +214,7 @@ std::optional<OrderInfo> OrderBook::find(OrderId id) const {
   const Slot slot = index_.find(id);
   if (slot == kNone) return std::nullopt;
   const Order& order = pool_[slot];
-  return OrderInfo{order.side, order.price, order.quantity};
+  return OrderInfo{order.side, order.price, order.quantity + order.hidden};
 }
 
 void OrderBook::reserve(std::size_t orders) {
@@ -241,7 +259,15 @@ Quantity OrderBook::match(const NewOrder& order, bool& stopped) {
       remaining -= traded;
       maker.quantity -= traded;
       level.quantity -= traded;
-      if (maker.quantity == 0) unlink(slot);
+      if (maker.quantity > 0) continue;
+      if (maker.hidden == 0) {
+        unlink(slot);
+      } else {  // show the next slice, at the back of the queue
+        detach(slot);
+        maker.quantity = std::min(maker.display, maker.hidden);
+        maker.hidden -= maker.quantity;
+        push_back(slot);
+      }
     }
     if (level.head == kNone) {
       free_levels_.push_back(level_slot);
@@ -258,15 +284,18 @@ bool OrderBook::can_fill(const NewOrder& order) const {
     if (!crosses(order, it->price)) break;
     const Level& level = levels_[it->level];
     if (order.trader == 0) {
-      available += level.quantity;
+      available += level.quantity + level.hidden;
     } else {  // the trader's own orders do not count, so look at each one
+      TotalQuantity hidden = 0;  // only reachable after everything displayed
       for (Slot slot = level.head; slot != kNone; slot = pool_[slot].next) {
         if (!is_self_trade(order, pool_[slot].trader)) {
           available += pool_[slot].quantity;
+          hidden += pool_[slot].hidden;
         } else if (order.self_trade == SelfTrade::CancelIncoming) {
           return available >= order.quantity;
         }
       }
+      available += hidden;
     }
     if (available >= order.quantity) return true;
   }
@@ -296,9 +325,9 @@ void OrderBook::rest(const NewOrder& order, Quantity quantity) {
     }
     it = refs.insert(it, {order.price, fresh});
   }
-  Level& level = levels_[it->level];
-  const Order entry{order.id,   order.price, quantity,
-                    it->level,  level.tail,  kNone,
+  const Quantity shown = order.display == 0 ? quantity : std::min(order.display, quantity);
+  const Order entry{order.id,     order.price,   shown,     quantity - shown,
+                    order.display, it->level,     kNone,     kNone,
                     order.trader, order.side, order.type == OrderType::PostOnly,
                     order.self_trade};
   Slot slot;
@@ -310,25 +339,35 @@ void OrderBook::rest(const NewOrder& order, Quantity quantity) {
     free_.pop_back();
     pool_[slot] = entry;
   }
-  if (level.tail == kNone) {
-    level.head = slot;
-  } else {
-    pool_[level.tail].next = slot;
-  }
-  level.tail = slot;
-  level.quantity += quantity;
-  ++level.orders;
+  push_back(slot);
   index_.insert(order.id, slot);
 }
 
-void OrderBook::unlink(Slot slot) {
+void OrderBook::push_back(Slot slot) {
+  Order& order = pool_[slot];
+  Level& level = levels_[order.level];
+  order.prev = level.tail;
+  order.next = kNone;
+  (level.tail == kNone ? level.head : pool_[level.tail].next) = slot;
+  level.tail = slot;
+  level.quantity += order.quantity;
+  level.hidden += order.hidden;
+  ++level.orders;
+}
+
+void OrderBook::detach(Slot slot) {
   const Order& order = pool_[slot];
   Level& level = levels_[order.level];
   (order.prev == kNone ? level.head : pool_[order.prev].next) = order.next;
   (order.next == kNone ? level.tail : pool_[order.next].prev) = order.prev;
   level.quantity -= order.quantity;
+  level.hidden -= order.hidden;
   --level.orders;
-  index_.erase(order.id);
+}
+
+void OrderBook::unlink(Slot slot) {
+  detach(slot);
+  index_.erase(pool_[slot].id);
   free_.push_back(slot);
 }
 
