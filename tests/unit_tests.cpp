@@ -168,6 +168,30 @@ static void rejects_bad_input() {
   CHECK(b.add(1, Sell, Limit, 100, 5).ok());  // id reusable once gone
 }
 
+static void copies_are_independent() {
+  OrderBook original;
+  original.add(1, Buy, Limit, 100, 10);
+  OrderBook duplicate = original;
+  duplicate.modify(1, 100, 4);
+  CHECK((original.depth(Buy) == Levels{{100, 10, 1}}));
+  CHECK((duplicate.depth(Buy) == Levels{{100, 4, 1}}));
+  duplicate.cancel(1);
+  CHECK(original.size() == 1 && duplicate.depth(Buy).empty());
+}
+
+static void levels_stay_sorted() {
+  OrderBook b;
+  OrderId id = 1;
+  for (Price p : {50, 10, 90, 30, 70}) {
+    b.add(id++, Buy, Limit, p, 1);
+    b.add(id++, Sell, Limit, 200 - p, 1);
+  }
+  b.cancel(1);  // buy 50, a middle level
+  b.cancel(6);  // sell 110, the best ask
+  CHECK((b.depth(Buy) == Levels{{90, 1, 1}, {70, 1, 1}, {30, 1, 1}, {10, 1, 1}}));
+  CHECK((b.depth(Sell) == Levels{{130, 1, 1}, {150, 1, 1}, {170, 1, 1}, {190, 1, 1}}));
+}
+
 static void extreme_values() {
   constexpr Quantity qmax = std::numeric_limits<Quantity>::max();
   constexpr Price pmin = std::numeric_limits<Price>::min();
@@ -196,6 +220,8 @@ int main() {
   modified_post_only_stays_post_only();
   level_totals_follow_every_change();
   rejects_bad_input();
+  copies_are_independent();
+  levels_stay_sorted();
   extreme_values();
-  std::cout << "15 unit tests passed\n";
+  std::cout << "17 unit tests passed\n";
 }

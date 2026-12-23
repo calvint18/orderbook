@@ -26,22 +26,13 @@ Result OrderBook::execute(OrderId id, Side side, OrderType type, Price price,
     result.status = Status::WouldCross;
     return result;
   }
-  if (type == OrderType::FOK) {
-    const bool fillable = side == Side::Buy ? can_fill(asks_, side, price, quantity)
-                                            : can_fill(bids_, side, price, quantity);
-    if (!fillable) {
-      result.status = Status::Unfillable;
-      return result;
-    }
+  if (type == OrderType::FOK && !can_fill(side, price, quantity)) {
+    result.status = Status::Unfillable;
+    return result;
   }
 
   Quantity remaining = quantity;
-  const bool any_price = type == OrderType::Market;
-  if (side == Side::Buy) {
-    match(asks_, id, side, any_price, price, remaining);
-  } else {
-    match(bids_, id, side, any_price, price, remaining);
-  }
+  match(id, side, type == OrderType::Market, price, remaining);
   result.filled = quantity - remaining;
   result.trades = trades_;
 
@@ -66,7 +57,7 @@ Result OrderBook::modify(OrderId id, Price price, Quantity quantity) {
 
   Order& order = pool_[slot];
   if (price == order.price && quantity <= order.quantity) {
-    order.level->quantity -= order.quantity - quantity;
+    levels_[order.level].quantity -= order.quantity - quantity;
     order.quantity = quantity;
     return {.resting = quantity, .trades = {}};
   }
@@ -80,18 +71,18 @@ Result OrderBook::modify(OrderId id, Price price, Quantity quantity) {
 }
 
 bool OrderBook::would_cross(Side side, Price price) const {
-  const auto opposite = side == Side::Buy ? best_ask() : best_bid();
-  return opposite && crosses(side, price, *opposite);
+  const Ladder& resting = ladder(opposite(side));
+  return !resting.empty() && crosses(side, price, resting.back().price);
 }
 
 std::optional<Price> OrderBook::best_bid() const {
   if (bids_.empty()) return std::nullopt;
-  return bids_.begin()->first;
+  return bids_.back().price;
 }
 
 std::optional<Price> OrderBook::best_ask() const {
   if (asks_.empty()) return std::nullopt;
-  return asks_.begin()->first;
+  return asks_.back().price;
 }
 
 std::optional<OrderInfo> OrderBook::find(OrderId id) const {
@@ -108,29 +99,23 @@ void OrderBook::reserve(std::size_t orders) {
 }
 
 std::vector<LevelInfo> OrderBook::depth(Side side, std::size_t max_levels) const {
+  const Ladder& refs = ladder(side);
   std::vector<LevelInfo> out;
-  const auto collect = [&](const auto& levels) {
-    for (const auto& [price, level] : levels) {
-      if (out.size() == max_levels) break;
-      out.push_back({price, level.quantity, level.orders});
-    }
-  };
-  if (side == Side::Buy) {
-    collect(bids_);
-  } else {
-    collect(asks_);
+  out.reserve(std::min(max_levels, refs.size()));
+  for (auto it = refs.rbegin(); it != refs.rend() && out.size() < max_levels; ++it) {
+    const Level& level = levels_[it->level];
+    out.push_back({it->price, level.quantity, level.orders});
   }
   return out;
 }
 
-template <class Levels>
-void OrderBook::match(Levels& levels, OrderId taker, Side side, bool any_price, Price limit,
+void OrderBook::match(OrderId taker, Side side, bool any_price, Price limit,
                       Quantity& remaining) {
-  while (remaining > 0 && !levels.empty()) {
-    const auto best = levels.begin();
-    const Price price = best->first;
-    Level& level = best->second;
+  Ladder& resting = ladder(opposite(side));
+  while (remaining > 0 && !resting.empty()) {
+    const auto [price, level_slot] = resting.back();
     if (!any_price && !crosses(side, limit, price)) break;
+    Level& level = levels_[level_slot];
 
     while (remaining > 0 && level.head != kNone) {
       const Slot slot = level.head;
@@ -142,24 +127,49 @@ void OrderBook::match(Levels& levels, OrderId taker, Side side, bool any_price, 
       level.quantity -= traded;
       if (maker.quantity == 0) unlink(slot);
     }
-    if (level.head == kNone) levels.erase(best);
+    if (level.head == kNone) {
+      free_levels_.push_back(level_slot);
+      resting.pop_back();
+    }
   }
 }
 
-template <class Levels>
-bool OrderBook::can_fill(const Levels& levels, Side side, Price limit, Quantity quantity) {
+bool OrderBook::can_fill(Side side, Price limit, Quantity quantity) const {
+  const Ladder& resting = ladder(opposite(side));
   TotalQuantity available = 0;
-  for (const auto& [price, level] : levels) {
-    if (!crosses(side, limit, price)) break;
-    available += level.quantity;
+  for (auto it = resting.rbegin(); it != resting.rend(); ++it) {
+    if (!crosses(side, limit, it->price)) break;
+    available += levels_[it->level].quantity;
     if (available >= quantity) return true;
   }
   return false;
 }
 
+// First level that is at least as good as `price`: its own level, or where
+// that level belongs.
+OrderBook::Ladder::iterator OrderBook::locate(Ladder& levels, Side side, Price price) {
+  return std::partition_point(levels.begin(), levels.end(), [&](const LevelRef& ref) {
+    return side == Side::Buy ? ref.price < price : ref.price > price;
+  });
+}
+
 void OrderBook::rest(OrderId id, Side side, Price price, Quantity quantity, bool post_only) {
-  Level& level = side == Side::Buy ? bids_[price] : asks_[price];
-  const Order order{id, price, &level, quantity, level.tail, kNone, side, post_only};
+  Ladder& refs = ladder(side);
+  auto it = locate(refs, side, price);
+  if (it == refs.end() || it->price != price) {
+    Slot fresh;
+    if (free_levels_.empty()) {
+      fresh = static_cast<Slot>(levels_.size());
+      levels_.emplace_back();
+    } else {
+      fresh = free_levels_.back();
+      free_levels_.pop_back();
+      levels_[fresh] = {};
+    }
+    it = refs.insert(it, {price, fresh});
+  }
+  Level& level = levels_[it->level];
+  const Order order{id, price, quantity, it->level, level.tail, kNone, side, post_only};
   Slot slot;
   if (free_.empty()) {
     slot = static_cast<Slot>(pool_.size());
@@ -182,7 +192,7 @@ void OrderBook::rest(OrderId id, Side side, Price price, Quantity quantity, bool
 
 void OrderBook::unlink(Slot slot) {
   const Order& order = pool_[slot];
-  Level& level = *order.level;
+  Level& level = levels_[order.level];
   (order.prev == kNone ? level.head : pool_[order.prev].next) = order.next;
   (order.next == kNone ? level.tail : pool_[order.next].prev) = order.prev;
   level.quantity -= order.quantity;
@@ -191,18 +201,14 @@ void OrderBook::unlink(Slot slot) {
   free_.push_back(slot);
 }
 
-void OrderBook::erase_level(Side side, Price price) {
-  if (side == Side::Buy) {
-    bids_.erase(price);
-  } else {
-    asks_.erase(price);
-  }
-}
-
 void OrderBook::remove(Slot slot) {
   const Order order = pool_[slot];
   unlink(slot);
-  if (order.level->head == kNone) erase_level(order.side, order.price);
+  if (levels_[order.level].head == kNone) {
+    Ladder& refs = ladder(order.side);
+    refs.erase(locate(refs, order.side, order.price));
+    free_levels_.push_back(order.level);
+  }
 }
 
 }  // namespace orderbook

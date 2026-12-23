@@ -33,15 +33,19 @@ Type `help` for all commands.
 
 ## Design
 
-Each side is a `std::map` from price to level, best price first. Orders at a
-level form a FIFO linked list by index into a pooled `std::vector`, and a hash
-map finds an order by id.
+Each side is a vector of price levels sorted so that the best price is at the
+back. Orders at a level form a FIFO linked list by index into a pooled vector,
+and an open-addressing hash map finds an order by id.
 
-| Operation | Cost (L = price levels) |
+| Operation | Cost (L = price levels on that side) |
 |---|---|
 | Best bid / ask | O(1) |
 | Add | O(log L), plus O(1) amortized per fill |
-| Cancel | O(1) average, O(log L) if it empties the level |
+| Cancel | O(1) average |
+| Creating or emptying a level | O(levels with a better price) |
+
+The last row is a trade-off: it is close to free near the best price, where
+most activity is, but slow for a book with a huge number of levels.
 
 ## Tests
 

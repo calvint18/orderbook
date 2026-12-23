@@ -2,8 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
-#include <map>
 #include <optional>
 #include <span>
 #include <vector>
@@ -18,6 +16,8 @@ using Quantity = std::uint32_t;
 using TotalQuantity = std::uint64_t;  // sums of Quantity
 
 enum class Side : std::uint8_t { Buy, Sell };
+
+constexpr Side opposite(Side side) { return side == Side::Buy ? Side::Sell : Side::Buy; }
 
 enum class OrderType : std::uint8_t {
   Limit,     // match, then rest the remainder
@@ -99,6 +99,8 @@ class OrderBook {
   using Slot = IdMap::Value;
   static constexpr Slot kNone = IdMap::kNone;
 
+  // Levels and orders live in pools and refer to each other by index, which
+  // keeps them compact and makes a book safe to copy.
   struct Level {
     TotalQuantity quantity = 0;
     std::size_t orders = 0;
@@ -106,35 +108,42 @@ class OrderBook {
     Slot tail = kNone;
   };
 
-  // Lives in pool_. Orders at a level form a FIFO linked by slot index.
+  // Orders at a level form a FIFO.
   struct Order {
     OrderId id;
     Price price;
-    Level* level;  // stable: std::map never moves its nodes
     Quantity quantity;
+    Slot level;
     Slot prev;
     Slot next;
     Side side;
     bool post_only;
   };
 
-  using Bids = std::map<Price, Level, std::greater<>>;
-  using Asks = std::map<Price, Level, std::less<>>;
+  struct LevelRef {
+    Price price;
+    Slot level;
+  };
+  // Sorted from worst to best price. Most activity is near the best price, so
+  // inserting and erasing there moves little or nothing.
+  using Ladder = std::vector<LevelRef>;
+
+  Ladder& ladder(Side side) { return side == Side::Buy ? bids_ : asks_; }
+  const Ladder& ladder(Side side) const { return side == Side::Buy ? bids_ : asks_; }
+  static Ladder::iterator locate(Ladder& levels, Side side, Price price);
 
   Result execute(OrderId id, Side side, OrderType type, Price price, Quantity quantity);
-  template <class Levels>
-  void match(Levels& levels, OrderId taker, Side side, bool any_price, Price limit,
-             Quantity& remaining);
-  template <class Levels>
-  static bool can_fill(const Levels& levels, Side side, Price limit, Quantity quantity);
-  void rest(OrderId id, Side side, Price price, Quantity quantity, bool post_only);
+  void match(OrderId taker, Side side, bool any_price, Price limit, Quantity& remaining);
+  bool can_fill(Side side, Price limit, Quantity quantity) const;
   bool would_cross(Side side, Price price) const;
+  void rest(OrderId id, Side side, Price price, Quantity quantity, bool post_only);
   void unlink(Slot slot);  // removes from its level only; the level may be left empty
-  void erase_level(Side side, Price price);
   void remove(Slot slot);
 
-  Bids bids_;
-  Asks asks_;
+  Ladder bids_;
+  Ladder asks_;
+  std::vector<Level> levels_;
+  std::vector<Slot> free_levels_;
   std::vector<Order> pool_;
   std::vector<Slot> free_;
   IdMap index_;

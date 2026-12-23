@@ -2,6 +2,7 @@
 // unsorted list, scanned in full for every match) and requires identical
 // results and identical book state after every step.
 #include <algorithm>
+#include <map>
 #include <random>
 #include <string>
 
