@@ -171,7 +171,7 @@ static void rejects_bad_input() {
 static void self_trade_prevention() {
   const auto order = [](OrderId id, Side side, OrderType type, Quantity quantity,
                         TraderId trader, SelfTrade policy) {
-    return NewOrder{id, side, type, 100, quantity, trader, policy};
+    return NewOrder{id, side, type, 100, quantity, trader, policy, 0};
   };
   const auto setup = [&] {
     OrderBook b;
@@ -202,6 +202,77 @@ static void self_trade_prevention() {
   OrderBook b;  // anonymous orders always trade
   b.add(1, Sell, Limit, 100, 5);
   CHECK(b.add(2, Buy, Limit, 100, 5).filled == 5);
+}
+
+static NewOrder stop(OrderId id, Side side, Price trigger, Quantity quantity) {
+  NewOrder order;
+  order.id = id;
+  order.side = side;
+  order.type = Stop;
+  order.quantity = quantity;
+  order.stop_price = trigger;
+  return order;
+}
+
+static void stops_wait_then_trigger() {
+  OrderBook b;
+  CHECK(b.add(stop(1, Sell, 95, 5)).waiting);
+  CHECK(b.waiting_stops() == 1 && b.size() == 0 && !b.find(1));
+  CHECK(b.add(stop(1, Buy, 95, 5)).status == Status::DuplicateId);
+  CHECK(b.modify(1, 1, 1).status == Status::NotModifiable);
+
+  b.add(2, Buy, Limit, 96, 1);
+  b.add(3, Buy, Limit, 95, 1);
+  b.add(4, Buy, Limit, 90, 9);
+  CHECK(b.add(5, Sell, Market, 0, 1).triggered.empty());  // trades at 96
+  const Result r = b.add(6, Sell, Market, 0, 1);          // trades at 95
+  CHECK((copy(r) == Trades{{3, 6, 95, 1}, {4, 1, 90, 5}}));
+  CHECK(r.filled == 1 && r.triggered.size() == 1 && r.triggered[0] == 1);
+  CHECK(b.waiting_stops() == 0 && b.last_trade() == 90);
+  CHECK(b.add(stop(7, Sell, 92, 2)).filled == 2);  // already reached: runs now
+}
+
+static void stops_cascade_in_order() {
+  OrderBook b;
+  for (Price p : {100, 101, 102, 103}) b.add(static_cast<OrderId>(p), Sell, Limit, p, 1);
+  b.add(stop(3, Buy, 102, 1));
+  b.add(stop(1, Buy, 100, 1));
+  b.add(stop(2, Buy, 101, 1));
+  const Result r = b.add(9, Buy, Market, 0, 1);
+  CHECK((copy(r) == Trades{{100, 9, 100, 1}, {101, 1, 101, 1}, {102, 2, 102, 1}, {103, 3, 103, 1}}));
+}
+
+static void stop_reached_mid_sweep_triggers() {
+  OrderBook b;
+  b.add(1, Buy, Limit, 110, 1);
+  b.add(2, Sell, Market, 0, 1);  // last trade 110
+  b.add(3, Sell, Limit, 100, 1);
+  b.add(4, Sell, Limit, 105, 1);
+  b.add(5, Buy, Limit, 90, 1);
+  b.add(stop(6, Sell, 102, 1));
+  CHECK(b.add(7, Buy, Market, 0, 2).triggered.size() == 1);  // trades 100, then 105
+}
+
+static void result_counts_fills_from_triggered_stops() {
+  OrderBook b;
+  b.add(1, Sell, Limit, 100, 1);
+  b.add(stop(2, Sell, 100, 3));
+  const Result r = b.add(3, Buy, Limit, 100, 10);
+  CHECK(r.filled == 4 && r.resting == 6 && b.find(3)->quantity == 6);
+}
+
+static void stop_cancel_and_stop_limit() {
+  OrderBook b;
+  b.add(stop(1, Buy, 100, 1));
+  CHECK(b.cancel(1) == Status::Accepted && b.cancel(1) == Status::UnknownOrder);
+  NewOrder order = stop(2, Buy, 100, 5);
+  order.type = StopLimit;
+  order.price = 101;
+  b.add(order);
+  b.add(3, Sell, Limit, 100, 1);
+  b.add(4, Sell, Limit, 105, 9);
+  b.add(5, Buy, Market, 0, 1);
+  CHECK((b.find(2) == OrderInfo{Buy, 101, 5}));  // rests instead of paying 105
 }
 
 static void copies_are_independent() {
@@ -257,8 +328,13 @@ int main() {
   level_totals_follow_every_change();
   rejects_bad_input();
   self_trade_prevention();
+  stops_wait_then_trigger();
+  stops_cascade_in_order();
+  stop_reached_mid_sweep_triggers();
+  result_counts_fills_from_triggered_stops();
+  stop_cancel_and_stop_limit();
   copies_are_independent();
   levels_stay_sorted();
   extreme_values();
-  std::cout << "18 unit tests passed\n";
+  std::cout << "23 unit tests passed\n";
 }

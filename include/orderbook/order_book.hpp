@@ -2,8 +2,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 #include "orderbook/id_map.hpp"
@@ -26,6 +28,8 @@ enum class OrderType : std::uint8_t {
   IOC,       // match up to the limit, cancel the remainder
   FOK,       // fill completely at once, or do nothing
   PostOnly,  // rest only; rejected if it would match
+  Stop,      // becomes Market once a trade reaches the stop price
+  StopLimit, // becomes Limit once a trade reaches the stop price
 };
 
 // What to do when an order meets a resting order from the same trader.
@@ -41,16 +45,18 @@ enum class Status : std::uint8_t {
   UnknownOrder,
   WouldCross,    // PostOnly that would have matched
   Unfillable,    // FOK without enough liquidity
+  NotModifiable, // waiting stop orders can only be cancelled
 };
 
 struct NewOrder {
   OrderId id = 0;
   Side side = Side::Buy;
   OrderType type = OrderType::Limit;
-  Price price = 0;  // ignored for Market
+  Price price = 0;  // ignored for Market and Stop
   Quantity quantity = 0;
   TraderId trader = 0;  // 0 means anonymous: never treated as a self-trade
   SelfTrade self_trade = SelfTrade::CancelResting;
+  Price stop_price = 0;  // Stop and StopLimit: buys trigger at or above, sells at or below
 };
 
 struct Trade {
@@ -63,11 +69,15 @@ struct Trade {
 
 struct Result {
   Status status = Status::Accepted;
+  bool waiting = false;  // a stop order that has not triggered yet
   Quantity filled = 0;
   Quantity resting = 0;  // quantity left on the book
-  // Points into the book: valid until its next add or modify, so copy the
+  // Includes trades by any stop orders this call set off. Points into the
+  // book: valid until its next add or modify, so copy the
   // trades to keep them longer.
   std::span<const Trade> trades;
+  // Stop orders set off by this call, in the order they ran; same lifetime.
+  std::span<const OrderId> triggered;
   // Resting orders removed by self-trade prevention; same lifetime.
   std::span<const OrderId> cancelled;
   // True if self-trade prevention cancelled the rest of this order.
@@ -115,7 +125,9 @@ class OrderBook {
 
   std::optional<Price> best_bid() const;
   std::optional<Price> best_ask() const;
-  std::optional<OrderInfo> find(OrderId id) const;
+  std::optional<OrderInfo> find(OrderId id) const;  // resting orders only
+  std::optional<Price> last_trade() const { return last_trade_; }
+  std::size_t waiting_stops() const { return stop_index_.size(); }
   // Allocates room for this many resting orders up front.
   void reserve(std::size_t orders);
 
@@ -163,7 +175,25 @@ class OrderBook {
   const Ladder& ladder(Side side) const { return side == Side::Buy ? bids_ : asks_; }
   static Ladder::iterator locate(Ladder& levels, Side side, Price price);
 
-  Result execute(const NewOrder& order);
+  // Waiting stops, nearest trigger first and then oldest first.
+  struct StopKey {
+    Price price;
+    std::uint64_t sequence;
+  };
+  struct StopOrder {
+    Side side;
+    bool operator()(const StopKey& a, const StopKey& b) const {
+      if (a.price != b.price) return (side == Side::Buy) == (a.price < b.price);
+      return a.sequence < b.sequence;
+    }
+  };
+  using Stops = std::map<StopKey, NewOrder, StopOrder>;
+
+  bool exists(OrderId id) const;
+  bool stop_reached(const NewOrder& order) const;
+  void collect_stops(std::size_t first_trade);
+  Result submit(const NewOrder& order);   // execute, then run any stops set off
+  Result execute(const NewOrder& order);  // this order alone
   // Returns the unfilled quantity; sets `stopped` if self-trade prevention
   // cancelled it.
   Quantity match(const NewOrder& order, bool& stopped);
@@ -183,6 +213,14 @@ class OrderBook {
   // From the latest call; reused to avoid allocating.
   std::vector<Trade> trades_;
   std::vector<OrderId> cancelled_;
+  std::vector<OrderId> triggered_;
+  std::vector<NewOrder> running_;
+
+  Stops buy_stops_{StopOrder{Side::Buy}};
+  Stops sell_stops_{StopOrder{Side::Sell}};
+  std::unordered_map<OrderId, std::pair<Side, StopKey>> stop_index_;
+  std::uint64_t next_sequence_ = 0;
+  std::optional<Price> last_trade_;
 };
 
 }  // namespace orderbook

@@ -18,6 +18,16 @@ bool is_self_trade(const NewOrder& taker, TraderId maker) {
   return taker.trader != 0 && taker.trader == maker;
 }
 
+bool is_stop(const NewOrder& order) {
+  return order.type == OrderType::Stop || order.type == OrderType::StopLimit;
+}
+
+// The order that a stop turns into when it triggers.
+NewOrder activated(NewOrder order) {
+  order.type = order.type == OrderType::Stop ? OrderType::Market : OrderType::Limit;
+  return order;
+}
+
 Result reject(Status status) {
   Result result;
   result.status = status;
@@ -26,15 +36,87 @@ Result reject(Status status) {
 
 }  // namespace
 
+bool OrderBook::exists(OrderId id) const {
+  return index_.find(id) != kNone || (!stop_index_.empty() && stop_index_.contains(id));
+}
+
+bool OrderBook::stop_reached(const NewOrder& order) const {
+  if (!last_trade_) return false;
+  return order.side == Side::Buy ? *last_trade_ >= order.stop_price
+                                 : *last_trade_ <= order.stop_price;
+}
+
 Result OrderBook::add(const NewOrder& order) {
   if (order.quantity == 0) return reject(Status::InvalidQuantity);
-  if (index_.find(order.id) != kNone) return reject(Status::DuplicateId);
-  return execute(order);
+  if (exists(order.id)) return reject(Status::DuplicateId);
+  if (!is_stop(order)) return submit(order);
+  if (stop_reached(order)) return submit(activated(order));
+
+  const StopKey key{order.stop_price, next_sequence_++};
+  (order.side == Side::Buy ? buy_stops_ : sell_stops_).emplace(key, order);
+  stop_index_.emplace(order.id, std::pair{order.side, key});
+  Result result;
+  result.waiting = true;
+  return result;
+}
+
+// Moves every stop reached by trades_[first_trade..] to running_. The whole
+// range counts, not just the last price: one order can trade through a stop
+// and end up beyond it.
+void OrderBook::collect_stops(std::size_t first_trade) {
+  if (first_trade == trades_.size()) return;
+  last_trade_ = trades_.back().price;
+  if (stop_index_.empty()) return;
+
+  Price low = trades_[first_trade].price;
+  Price high = low;
+  for (std::size_t i = first_trade; i < trades_.size(); ++i) {
+    low = std::min(low, trades_[i].price);
+    high = std::max(high, trades_[i].price);
+  }
+  const auto take = [&](Stops& stops, auto reached) {
+    while (!stops.empty() && reached(stops.begin()->first.price)) {
+      running_.push_back(activated(stops.begin()->second));
+      stop_index_.erase(running_.back().id);
+      stops.erase(stops.begin());
+    }
+  };
+  take(buy_stops_, [&](Price stop) { return stop <= high; });
+  take(sell_stops_, [&](Price stop) { return stop >= low; });
+}
+
+Result OrderBook::submit(const NewOrder& order) {
+  trades_.clear();
+  cancelled_.clear();
+  triggered_.clear();
+  running_.clear();
+
+  Result result = execute(order);
+  if (!result.ok()) return result;
+  const std::size_t own_trades = trades_.size();
+  collect_stops(0);
+  for (std::size_t i = 0; i < running_.size(); ++i) {
+    const NewOrder stop = running_[i];  // a copy: running_ may grow below
+    const std::size_t first_trade = trades_.size();
+    triggered_.push_back(stop.id);
+    execute(stop);
+    collect_stops(first_trade);
+  }
+
+  if (result.resting > 0 && !triggered_.empty()) {  // a stop may have hit this order
+    for (std::size_t i = own_trades; i < trades_.size(); ++i) {
+      if (trades_[i].maker == order.id) result.filled += trades_[i].quantity;
+    }
+    const auto left = find(order.id);
+    result.resting = left ? left->quantity : 0;
+  }
+  result.trades = trades_;
+  result.cancelled = cancelled_;
+  result.triggered = triggered_;
+  return result;
 }
 
 Result OrderBook::execute(const NewOrder& order) {
-  trades_.clear();
-  cancelled_.clear();
   if (order.type == OrderType::PostOnly && would_cross(order.side, order.price)) {
     return reject(Status::WouldCross);
   }
@@ -43,8 +125,6 @@ Result OrderBook::execute(const NewOrder& order) {
   Result result;
   const Quantity remaining = match(order, result.self_trade);
   result.filled = order.quantity - remaining;
-  result.trades = trades_;
-  result.cancelled = cancelled_;
 
   const bool may_rest = order.type == OrderType::Limit || order.type == OrderType::PostOnly;
   if (remaining > 0 && may_rest && !result.self_trade) {
@@ -56,15 +136,24 @@ Result OrderBook::execute(const NewOrder& order) {
 
 Status OrderBook::cancel(OrderId id) {
   const Slot slot = index_.find(id);
-  if (slot == kNone) return Status::UnknownOrder;
-  remove(slot);
+  if (slot != kNone) {
+    remove(slot);
+    return Status::Accepted;
+  }
+  const auto stop = stop_index_.find(id);
+  if (stop == stop_index_.end()) return Status::UnknownOrder;
+  const auto [side, key] = stop->second;
+  (side == Side::Buy ? buy_stops_ : sell_stops_).erase(key);
+  stop_index_.erase(stop);
   return Status::Accepted;
 }
 
 Result OrderBook::modify(OrderId id, Price price, Quantity quantity) {
   if (quantity == 0) return reject(Status::InvalidQuantity);
   const Slot slot = index_.find(id);
-  if (slot == kNone) return reject(Status::UnknownOrder);
+  if (slot == kNone) {
+    return reject(stop_index_.contains(id) ? Status::NotModifiable : Status::UnknownOrder);
+  }
 
   Order& order = pool_[slot];
   if (price == order.price && quantity <= order.quantity) {
@@ -85,7 +174,7 @@ Result OrderBook::modify(OrderId id, Price price, Quantity quantity) {
   replacement.trader = order.trader;
   replacement.self_trade = order.self_trade;
   remove(slot);
-  return execute(replacement);
+  return submit(replacement);
 }
 
 bool OrderBook::would_cross(Side side, Price price) const {

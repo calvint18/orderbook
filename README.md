@@ -3,7 +3,7 @@
 A single-instrument limit order book and matching engine in C++20, with
 price-time priority and no dependencies.
 
-- **Order types:** limit, market, IOC, FOK, post-only
+- **Order types:** limit, market, IOC, FOK, post-only, stop, stop-limit
 - **Cancel and modify:** reducing quantity at the same price keeps queue
   position; any other change loses it
 - **Self-trade prevention:** cancel the resting or the incoming order when both
@@ -48,6 +48,13 @@ and an open-addressing hash map finds an order by id.
 
 The last row is a trade-off: it is close to free near the best price, where
 most activity is, but slow for a book with a huge number of levels.
+
+### Stop orders
+
+A stop triggers on any trade price reached, including one passed partway
+through a sweep. Triggered stops run after the order that set them off: buys
+first, nearest stop price first, oldest first. Stops they trigger in turn join
+the end of the queue.
 
 ## Tests
 
