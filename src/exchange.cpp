@@ -5,6 +5,7 @@
 #include <charconv>
 #include <iomanip>
 #include <sstream>
+#include <stdexcept>
 #include <vector>
 
 namespace orderbook {
@@ -184,6 +185,12 @@ std::string Exchange::execute(const Command& command) {
   }
   const Status status = book.cancel(order.id);
   return status == Status::Accepted ? "ok cancelled\n" : rejection(status);
+}
+
+void Exchange::replay(std::string_view line) {
+  const auto command = parse_command(line);
+  if (!command) throw std::runtime_error("cannot replay command: " + std::string(line));
+  execute(*command);
 }
 
 const OrderBook* Exchange::find(const std::string& symbol) const {

@@ -18,11 +18,7 @@ int main(int argc, char** argv) try {
   Exchange exchange;
   std::optional<Journal> journal;
   if (journaled) {
-    journal.emplace(argv[2], [&](std::string_view line) {
-      const auto command = parse_command(line);
-      if (!command) throw std::runtime_error("journal: unreadable command: " + std::string(line));
-      exchange.execute(*command);
-    });
+    journal.emplace(argv[2], [&](std::string_view line) { exchange.replay(line); });
     std::cerr << "restored " << journal->records() << " commands\n";
   }
 

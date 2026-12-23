@@ -25,6 +25,9 @@ target_link_libraries(orderbook_cli PRIVATE orderbook)
 add_executable(itch_replay src/itch_main.cpp)
 target_link_libraries(itch_replay PRIVATE orderbook)
 
+add_executable(orderbook_server src/server.cpp)
+target_link_libraries(orderbook_server PRIVATE orderbook)
+
 add_executable(orderbook_bench bench/bench.cpp)
 target_link_libraries(orderbook_bench PRIVATE orderbook)
 
@@ -52,6 +55,12 @@ foreach(shard RANGE 3)
   math(EXPR first "${shard} * 25")
   add_test(NAME fuzz_${shard} COMMAND fuzz_test 25 ${first})
 endforeach()
+
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME server COMMAND Python3::Interpreter
+    ${CMAKE_SOURCE_DIR}/tests/server_test.py $<TARGET_FILE:orderbook_server>)
+endif()
 
 add_test(NAME cli COMMAND ${CMAKE_COMMAND}
   -DCLI=$<TARGET_FILE:orderbook_cli> -DDIR=${CMAKE_SOURCE_DIR}/tests

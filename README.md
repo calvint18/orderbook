@@ -37,6 +37,18 @@ Type `help` for all commands. With `--journal <file>`, every command is on disk
 before its reply is printed, and restarting with the same file restores the
 books.
 
+### Over TCP
+
+```sh
+./build/orderbook_server --port 9000 --journal orders.log
+nc 127.0.0.1 9000
+```
+
+The server takes the same commands, one per line, from many connections. It
+listens on localhost only and has no authentication: any client can cancel any
+order, and a client is not told when its resting order trades. Commands that
+arrive together share one disk sync, and no reply is sent before that sync.
+
 ## Replay Nasdaq data
 
 `itch_replay` rebuilds every book from a TotalView-ITCH 5.0 daily file and
@@ -79,6 +91,8 @@ the end of the queue.
   books match it after every event
 - `journal`: recovery after a cut at every byte, corruption, and equivalence of
   the restored exchange
+- `server`: client behaviour, and killing the server mid-stream without losing
+  any acknowledged order (needs Python 3)
 - `cli`: a scripted session against expected output
 
 The book is not thread-safe.

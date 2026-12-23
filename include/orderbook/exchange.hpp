@@ -30,6 +30,9 @@ class Exchange {
   // starts with "ok" or "rejected:".
   std::string execute(const Command& command);
 
+  // Runs a journaled command. Throws std::runtime_error if it is not valid.
+  void replay(std::string_view line);
+
   const OrderBook* find(const std::string& symbol) const;
 
  private:
