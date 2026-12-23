@@ -72,6 +72,14 @@ Result OrderBook::add(const NewOrder& order) {
   return result;
 }
 
+Status OrderBook::restore(const NewOrder& order) {
+  if (order.quantity == 0) return Status::InvalidQuantity;
+  if (exists(order.id)) return Status::DuplicateId;
+  if (!valid_display(order.display, order.quantity)) return Status::InvalidDisplay;
+  rest(order, order.quantity);
+  return Status::Accepted;
+}
+
 // Moves every stop reached by trades_[first_trade..] to running_. The whole
 // range counts, not just the last price: one order can trade through a stop
 // and end up beyond it.

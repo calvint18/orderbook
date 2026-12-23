@@ -121,6 +121,10 @@ class OrderBook {
     return add(order);
   }
 
+  // Rests an order without matching it, to rebuild a book from a feed that
+  // reports the matches itself. This can leave the book crossed.
+  Status restore(const NewOrder& order);
+
   Status cancel(OrderId id);
 
   // Sets a resting order's price and open quantity. Reducing quantity at the

@@ -34,6 +34,17 @@ ok filled=50 resting=10
 
 Type `help` for all commands.
 
+## Replay Nasdaq data
+
+`itch_replay` rebuilds every book from a TotalView-ITCH 5.0 daily file and
+prints the top five levels for the symbols you name:
+
+```sh
+gunzip -c 01302020.NASDAQ_ITCH50.gz | ./build/itch_replay - AAPL MSFT
+```
+
+It has been tested only on generated feeds so far, not on a real Nasdaq file.
+
 ## Design
 
 Each side is a vector of price levels sorted so that the best price is at the
@@ -61,6 +72,8 @@ the end of the queue.
 
 - `unit`: each rule and edge case
 - `fuzz_*`: random operations compared with a naive model after every step
+- `itch`: publishes a feed from the matching engine and checks that the replayed
+  books match it after every event
 - `cli`: a scripted session against expected output
 
 The book is not thread-safe.
