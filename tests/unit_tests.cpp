@@ -183,8 +183,9 @@ static void self_trade_prevention() {
   {
     OrderBook b = setup();  // own orders 1 and 3 are cancelled, 2 trades
     const Result r = b.add(order(4, Buy, Limit, 9, 7, SelfTrade::CancelResting));
-    CHECK((copy(r) == Trades{{2, 4, 100, 5}}));
-    CHECK(r.cancelled.size() == 2 && r.cancelled[0] == 1 && r.cancelled[1] == 3);
+    CHECK((copy(r) == Trades{{2, 4, 100, 5, 8, 7}}));
+    CHECK(r.cancelled.size() == 2);
+    CHECK((r.cancelled[0] == OrderRef{1, 7} && r.cancelled[1] == OrderRef{3, 7}));
     CHECK(r.resting == 4 && !r.self_trade && !b.best_ask());
   }
   {
@@ -227,7 +228,7 @@ static void stops_wait_then_trigger() {
   CHECK(b.add(5, Sell, Market, 0, 1).triggered.empty());  // trades at 96
   const Result r = b.add(6, Sell, Market, 0, 1);          // trades at 95
   CHECK((copy(r) == Trades{{3, 6, 95, 1}, {4, 1, 90, 5}}));
-  CHECK(r.filled == 1 && r.triggered.size() == 1 && r.triggered[0] == 1);
+  CHECK(r.filled == 1 && r.triggered.size() == 1 && r.triggered[0].id == 1);
   CHECK(b.waiting_stops() == 0 && b.last_trade() == 90);
   CHECK(b.add(stop(7, Sell, 92, 2)).filled == 2);  // already reached: runs now
 }

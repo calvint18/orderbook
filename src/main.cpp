@@ -3,7 +3,6 @@
 #include <optional>
 #include <string>
 
-#include "orderbook/exchange.hpp"
 #include "orderbook/journal.hpp"
 
 using namespace orderbook;
@@ -15,12 +14,13 @@ int main(int argc, char** argv) try {
     return 2;
   }
 
-  Exchange exchange;
-  std::optional<Journal> journal;
+  std::optional<Store> store;
   if (journaled) {
-    journal.emplace(argv[2], [&](std::string_view line) { exchange.replay(line); });
-    std::cerr << "restored " << journal->records() << " commands\n";
+    store.emplace(argv[2], 100'000);
+    std::cerr << "replayed " << store->replayed() << " commands\n";
   }
+  Exchange unsaved;
+  Exchange& exchange = store ? store->exchange() : unsaved;
 
   std::string line;
   while (std::getline(std::cin, line)) {
@@ -36,9 +36,9 @@ int main(int argc, char** argv) try {
       std::cout << "error: bad command (try help)" << std::endl;
       continue;
     }
-    if (journal && command->changes_state()) journal->append(line);
+    if (store && command->changes_state()) store->log(line);
     const std::string reply = exchange.execute(*command);
-    if (journal) journal->sync();  // on disk before anyone hears about it
+    if (store) store->sync();  // on disk before anyone hears about it
     std::cout << reply << std::flush;
   }
 } catch (const std::exception& error) {

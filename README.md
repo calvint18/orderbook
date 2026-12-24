@@ -40,14 +40,23 @@ books.
 ### Over TCP
 
 ```sh
-./build/orderbook_server --port 9000 --journal orders.log
-nc 127.0.0.1 9000
+echo "ann 1 $(openssl rand -hex 16)" > accounts && chmod 600 accounts
+./build/orderbook_server --port 9000 --accounts accounts --journal orders.log
+nc 127.0.0.1 9000        # then: login ann <token>
 ```
 
-The server takes the same commands, one per line, from many connections. It
-listens on localhost only and has no authentication: any client can cancel any
-order, and a client is not told when its resting order trades. Commands that
-arrive together share one disk sync, and no reply is sent before that sync.
+A client logs in first, then sends the same commands, one per line. It can only
+cancel, modify or list (`orders <symbol>`) its own orders. Lines starting with
+`* ` tell it about its other orders: `fill`, `triggered` and `cancelled`.
+
+Commands that arrive together share one disk sync, and no reply is sent before
+that sync. Every 100,000 commands (`--snapshot-every`) the server writes a
+snapshot and clears the journal, which takes about 0.4 s for a million resting
+orders. The server does nothing else meanwhile.
+
+Limits: it listens on localhost only, because the connection is not encrypted.
+Messages about fills are not stored, so a client that was away should check
+`orders`. Order ids are shared by all traders of a symbol.
 
 ## Replay Nasdaq data
 
@@ -58,14 +67,32 @@ prints the top five levels for the symbols you name:
 gunzip -c 01302020.NASDAQ_ITCH50.gz | ./build/itch_replay - AAPL MSFT
 ```
 
-Checked against a full real day, 30 December 2019 (268.7 million messages):
-
-- no unknown orders or malformed messages, and every book is empty at the end
-- all 5,529,583 executions checked (9:31 to 15:59) hit the order that the rebuilt
-  book had next in line, at the best price
-- at 15:59, 4 of 8,891 two-sided books were crossed, all in halted stocks
-
 Sample days are at <https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/>.
+
+## Checked against real trades
+
+`itch_match` tests the matching engine itself. ITCH shows which resting orders
+traded, but not the incoming order that hit them, so the tool rebuilds each
+incoming order from its fills, sends it to the engine, and compares every fill.
+
+| | 30 Dec 2019 | 9 Dec 2025 |
+|---|---|---|
+| Messages | 268.7 million | 589.6 million |
+| Incoming orders rebuilt | 3,633,068 | 6,580,846 |
+| ... filled exactly as at Nasdaq | 3,633,068 | 6,580,846 |
+| Orders that should rest, and did | 133,358,029 | 324,386,970 |
+| Books equal at 15:59 | 8,891 of 8,891 | 12,090 of 12,090 |
+
+What this does and does not show:
+
+- An incoming order's size is the sum of its visible fills, and its limit is the
+  worst price it paid. Its real limit is known only for the roughly 50,000 that
+  left a remainder on the book. So the check covers which orders fill, in what
+  sequence and for how much, but mostly not when an order should stop.
+- Only 9:31 to 15:59 is covered. Halts and reopening auctions are left out, and
+  so are fills reported at another price (93,163 and 415,196).
+- Hidden orders are not in the feed's book. Stops, icebergs, FOK and self-trade
+  prevention are covered only by the random tests.
 
 ## Design
 
@@ -89,6 +116,15 @@ A stop triggers on any trade price reached, including one passed partway
 through a sweep. Triggered stops run after the order that set them off: buys
 first, nearest stop price first, oldest first. Stops they trigger in turn join
 the end of the queue.
+
+### Benchmarks
+
+`orderbook_bench` uses generated orders. `flow_bench` replays real order flow:
+
+```sh
+gunzip -c day.gz | ./build/itch_match - --record flow.bin SPY AAPL
+./build/flow_bench flow.bin
+```
 
 ### Memory
 

@@ -1,6 +1,7 @@
 #include "orderbook/order_book.hpp"
 
 #include <algorithm>
+#include <stdexcept>
 
 namespace orderbook {
 namespace {
@@ -64,12 +65,16 @@ Result OrderBook::add(const NewOrder& order) {
   if (!is_stop(order)) return submit(order);
   if (stop_reached(order)) return submit(activated(order));
 
-  const StopKey key{order.stop_price, next_sequence_++};
-  (order.side == Side::Buy ? buy_stops_ : sell_stops_).emplace(key, order);
-  stop_index_.emplace(order.id, std::pair{order.side, key});
+  wait(order);
   Result result;
   result.waiting = true;
   return result;
+}
+
+void OrderBook::wait(const NewOrder& order) {
+  const StopKey key{order.stop_price, next_sequence_++};
+  (order.side == Side::Buy ? buy_stops_ : sell_stops_).emplace(key, order);
+  stop_index_.emplace(order.id, std::pair{order.side, key});
 }
 
 Status OrderBook::restore(const NewOrder& order) {
@@ -128,7 +133,7 @@ Result OrderBook::submit(const NewOrder& order) {
   for (std::size_t i = 0; i < running_.size(); ++i) {
     const NewOrder stop = running_[i];  // a copy: running_ may grow below
     const std::size_t first_trade = trades_.size();
-    triggered_.push_back(stop.id);
+    triggered_.push_back({stop.id, stop.trader});
     execute(stop);
     collect_stops(first_trade);
   }
@@ -235,6 +240,79 @@ std::optional<OrderInfo> OrderBook::find(OrderId id) const {
   return OrderInfo{order.side, order.price, order.quantity + order.hidden};
 }
 
+std::optional<TraderId> OrderBook::owner(OrderId id) const {
+  const Slot slot = index_.find(id);
+  if (slot != kNone) return pool_[slot].trader;
+  const auto stop = stop_index_.find(id);
+  if (stop == stop_index_.end()) return std::nullopt;
+  const auto& [side, key] = stop->second;
+  return (side == Side::Buy ? buy_stops_ : sell_stops_).at(key).trader;
+}
+
+std::vector<SavedOrder> OrderBook::resting_orders() const {
+  std::vector<SavedOrder> out;
+  out.reserve(index_.size());
+  for (Side side : {Side::Buy, Side::Sell}) {
+    const Ladder& refs = ladder(side);
+    for (auto ref = refs.rbegin(); ref != refs.rend(); ++ref) {
+      for (Slot slot = levels_[ref->level].head; slot != kNone; slot = pool_[slot].next) {
+        const Order& order = pool_[slot];
+        SavedOrder saved;
+        saved.order.id = order.id;
+        saved.order.side = order.side;
+        saved.order.type = order.post_only ? OrderType::PostOnly : OrderType::Limit;
+        saved.order.price = order.price;
+        saved.order.quantity = order.quantity + order.hidden;
+        saved.order.trader = order.trader;
+        saved.order.self_trade = order.self_trade;
+        saved.order.display = order.display;
+        saved.displayed = order.quantity;
+        out.push_back(saved);
+      }
+    }
+  }
+  return out;
+}
+
+std::vector<NewOrder> OrderBook::waiting_orders() const {
+  std::map<std::uint64_t, const NewOrder*> by_age;
+  for (const Stops* stops : {&buy_stops_, &sell_stops_}) {
+    for (const auto& [key, order] : *stops) by_age.emplace(key.sequence, &order);
+  }
+  std::vector<NewOrder> out;
+  out.reserve(by_age.size());
+  for (const auto& [sequence, order] : by_age) out.push_back(*order);
+  return out;
+}
+
+OrderBook OrderBook::load(std::span<const SavedOrder> resting, std::span<const NewOrder> waiting,
+                          std::optional<Price> last_trade) {
+  OrderBook book;
+  book.last_trade_ = last_trade;
+  for (const auto& [order, displayed] : resting) {
+    const Quantity most = order.display == 0 ? order.quantity : order.display;
+    const bool valid = displayed > 0 && displayed <= order.quantity && displayed <= most &&
+                       (order.display != 0 || displayed == order.quantity) &&
+                       (order.type == OrderType::Limit || order.type == OrderType::PostOnly);
+    if (!valid || book.exists(order.id)) throw std::invalid_argument("bad resting order");
+    book.rest(order, order.quantity);
+    // rest() shows a full slice; part of this one had already traded.
+    Order& entry = book.pool_[book.index_.find(order.id)];
+    const Quantity traded = entry.quantity - displayed;
+    entry.quantity -= traded;
+    entry.hidden += traded;
+    book.levels_[entry.level].quantity -= traded;
+    book.levels_[entry.level].hidden += traded;
+  }
+  for (const NewOrder& order : waiting) {
+    if (!is_stop(order) || order.quantity == 0 || book.exists(order.id)) {
+      throw std::invalid_argument("bad waiting order");
+    }
+    book.wait(order);
+  }
+  return book;
+}
+
 std::optional<OrderId> OrderBook::front(Side side) const {
   const Ladder& refs = ladder(side);
   if (refs.empty()) return std::nullopt;
@@ -273,12 +351,12 @@ Quantity OrderBook::match(const NewOrder& order, bool& stopped) {
           stopped = true;
           break;
         }
-        cancelled_.push_back(maker.id);
+        cancelled_.push_back({maker.id, maker.trader});
         unlink(slot);
         continue;
       }
       const Quantity traded = std::min(remaining, maker.quantity);
-      trades_.push_back({maker.id, order.id, price, traded});
+      trades_.push_back({maker.id, order.id, price, traded, maker.trader, order.trader});
       remaining -= traded;
       maker.quantity -= traded;
       level.quantity -= traded;

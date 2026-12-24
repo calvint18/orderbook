@@ -72,7 +72,15 @@ struct Trade {
   OrderId taker;
   Price price;  // always the resting (maker) order's price
   Quantity quantity;
+  TraderId maker_trader = 0;
+  TraderId taker_trader = 0;
   bool operator==(const Trade&) const = default;
+};
+
+struct OrderRef {
+  OrderId id;
+  TraderId trader;
+  bool operator==(const OrderRef&) const = default;
 };
 
 struct Result {
@@ -85,9 +93,9 @@ struct Result {
   // trades to keep them longer.
   std::span<const Trade> trades;
   // Stop orders set off by this call, in the order they ran; same lifetime.
-  std::span<const OrderId> triggered;
+  std::span<const OrderRef> triggered;
   // Resting orders removed by self-trade prevention; same lifetime.
-  std::span<const OrderId> cancelled;
+  std::span<const OrderRef> cancelled;
   // True if self-trade prevention cancelled the rest of this order.
   bool self_trade = false;
   bool ok() const { return status == Status::Accepted; }
@@ -105,6 +113,12 @@ struct OrderInfo {
   Price price;
   Quantity quantity;  // displayed plus hidden
   bool operator==(const OrderInfo&) const = default;
+};
+
+// A resting order as saved in a snapshot. `order.quantity` is what is left.
+struct SavedOrder {
+  NewOrder order;
+  Quantity displayed = 0;
 };
 
 // Single-instrument limit order book with price-time priority.
@@ -140,6 +154,7 @@ class OrderBook {
   std::optional<Price> best_bid() const;
   std::optional<Price> best_ask() const;
   std::optional<OrderInfo> find(OrderId id) const;  // resting orders only
+  std::optional<TraderId> owner(OrderId id) const;  // resting or waiting
   std::optional<OrderId> front(Side side) const;  // next order to trade on this side
   std::optional<Price> last_trade() const { return last_trade_; }
   std::size_t waiting_stops() const { return stop_index_.size(); }
@@ -147,6 +162,14 @@ class OrderBook {
   void reserve(std::size_t orders);
 
   std::size_t size() const { return index_.size(); }
+
+  // Everything needed to rebuild this book with load(): resting orders, best
+  // price first and in queue order, and waiting stops, oldest first.
+  std::vector<SavedOrder> resting_orders() const;
+  std::vector<NewOrder> waiting_orders() const;
+  // Throws std::invalid_argument if the orders cannot form a book.
+  static OrderBook load(std::span<const SavedOrder> resting, std::span<const NewOrder> waiting,
+                        std::optional<Price> last_trade);
 
   // Aggregated levels, best price first.
   std::vector<LevelInfo> depth(Side side, std::size_t max_levels = SIZE_MAX) const;
@@ -223,6 +246,7 @@ class OrderBook {
 
   bool exists(OrderId id) const;
   bool stop_reached(const NewOrder& order) const;
+  void wait(const NewOrder& order);
   void collect_stops(std::size_t first_trade);
   Result submit(const NewOrder& order);   // execute, then run any stops set off
   Result execute(const NewOrder& order);  // this order alone
@@ -247,8 +271,8 @@ class OrderBook {
   IdMap index_;
   // From the latest call; reused to avoid allocating.
   std::vector<Trade> trades_;
-  std::vector<OrderId> cancelled_;
-  std::vector<OrderId> triggered_;
+  std::vector<OrderRef> cancelled_;
+  std::vector<OrderRef> triggered_;
   std::vector<NewOrder> running_;
 
   Stops buy_stops_{StopOrder{Side::Buy}};

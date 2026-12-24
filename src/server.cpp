@@ -1,5 +1,10 @@
 // Serves the exchange over TCP on localhost:
-//   orderbook_server --port <n> [--journal <file>]
+//   orderbook_server --port <n> --accounts <file> [--journal <file>]
+//                    [--snapshot-every <commands>]
+//
+// Each line of the accounts file is "<name> <trader number> <token>". A client
+// sends "login <name> <token>" first and then acts only for that trader. It is
+// told about its other orders in lines that start with "* ".
 //
 // One thread and one poll loop. Each round reads from every ready client, runs
 // the commands, syncs the journal once, and only then sends the replies.
@@ -9,6 +14,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <array>
@@ -16,13 +22,16 @@
 #include <charconv>
 #include <csignal>
 #include <cstring>
+#include <fstream>
 #include <iostream>
+#include <map>
 #include <optional>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
-#include "orderbook/exchange.hpp"
 #include "orderbook/journal.hpp"
 
 using namespace orderbook;
@@ -31,7 +40,9 @@ namespace {
 
 constexpr std::size_t kMaxClients = 256;
 constexpr std::size_t kMaxLine = 256;
-constexpr std::size_t kMaxUnsent = 1 << 20;  // stop reading from a client that lags this far
+constexpr std::size_t kMaxUnsent = 1 << 20;   // stop reading from a client that lags this far
+constexpr std::size_t kMaxNotices = 1 << 23;  // and disconnect it at this point
+constexpr std::size_t kMinToken = 16;
 
 volatile std::sig_atomic_t stopping = 0;
 
@@ -39,8 +50,54 @@ volatile std::sig_atomic_t stopping = 0;
   throw std::runtime_error(std::string(what) + ": " + std::strerror(errno));
 }
 
+template <class T>
+bool parse_number(const std::string& text, T& value) {
+  const char* end = text.data() + text.size();
+  const auto [ptr, error] = std::from_chars(text.data(), end, value);
+  return error == std::errc{} && ptr == end;
+}
+
+struct Account {
+  TraderId trader;
+  std::string token;
+};
+
+std::map<std::string, Account> read_accounts(const std::string& path) {
+  struct stat info{};
+  if (::stat(path.c_str(), &info) != 0) fail(path.c_str());
+  if (info.st_mode & 077) throw std::runtime_error(path + " must be private: chmod 600");
+  std::ifstream in(path);
+  std::map<std::string, Account> accounts;
+  std::set<TraderId> traders;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.empty() || line[0] == '#') continue;
+    std::istringstream words(line);
+    std::string name, extra;
+    Account account{};
+    if (!(words >> name >> account.trader >> account.token) || words >> extra ||
+        account.trader == 0 || account.token.size() < kMinToken ||
+        !traders.insert(account.trader).second || !accounts.emplace(name, account).second) {
+      throw std::runtime_error(path + ": each line needs a unique name, a unique trader number " +
+                               "above 0, and a token of at least 16 characters");
+    }
+  }
+  return accounts;
+}
+
+// Takes the same time wherever the first difference is.
+bool same_token(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) return false;
+  unsigned char difference = 0;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    difference = static_cast<unsigned char>(difference | (a[i] ^ b[i]));
+  }
+  return difference == 0;
+}
+
 struct Client {
   int fd;
+  TraderId trader = 0;  // 0 until logged in
   std::string in;
   std::string out;
   bool closing = false;  // no more input; close once `out` is sent
@@ -49,10 +106,12 @@ struct Client {
 
 class Server {
  public:
-  Server(std::uint16_t port, const std::string& journal_path) {
-    if (!journal_path.empty()) {
-      journal_.emplace(journal_path, [&](std::string_view line) { exchange_.replay(line); });
-      std::cout << "restored " << journal_->records() << " commands\n";
+  Server(std::uint16_t port, const std::string& accounts, const std::string& journal,
+         std::uint64_t snapshot_every)
+      : accounts_(read_accounts(accounts)) {
+    if (!journal.empty()) {
+      store_.emplace(journal, snapshot_every);
+      std::cout << "replayed " << store_->replayed() << " commands\n";
     }
     listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
     if (listener_ < 0) fail("socket");
@@ -93,7 +152,7 @@ class Server {
         else if (polls[i].revents & (POLLERR | POLLHUP | POLLNVAL)) clients_[i].broken = true;
       }
       if (polls.size() > polled && (polls[polled].revents & POLLIN)) accept_clients();
-      if (journal_) journal_->sync();
+      if (store_) store_->sync();
       for (Client& c : clients_) transmit(c);
 
       std::erase_if(clients_, [](const Client& c) {
@@ -112,7 +171,7 @@ class Server {
       ::fcntl(fd, F_SETFL, O_NONBLOCK);
       const int on = 1;
       ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
-      clients_.push_back({.fd = fd, .in = {}, .out = {}});
+      clients_.push_back({.fd = fd, .trader = 0, .in = {}, .out = {}});
     }
   }
 
@@ -144,13 +203,46 @@ class Server {
   }
 
   void handle(Client& client, std::string_view line) {
-    const auto command = parse_command(line);
+    if (client.closing) return;
+    if (client.trader == 0) {
+      log_in(client, line);
+      return;
+    }
+    // The server decides who a command is for, so a client may not say.
+    std::string signed_line(line);
+    if (!line.empty() && line.back() == '\r') signed_line.pop_back();
+    const bool impersonates = line.find("trader=") != std::string_view::npos;
+    if (!line.starts_with("book")) signed_line += " trader=" + std::to_string(client.trader);
+    const auto command = impersonates ? std::nullopt : parse_command(signed_line);
     if (!command) {
       client.out += "error: bad command\n";
       return;
     }
-    if (journal_ && command->changes_state()) journal_->append(line);
-    client.out += exchange_.execute(*command);
+    if (store_ && command->changes_state()) store_->log(signed_line);
+    notices_.clear();
+    client.out += (store_ ? store_->exchange() : unsaved_).execute(*command, notices_);
+    for (const Notice& notice : notices_) {
+      for (Client& other : clients_) {
+        if (other.trader != notice.trader || other.closing || other.broken) continue;
+        other.out += notice.text;
+        if (other.out.size() > kMaxNotices) other.broken = true;
+      }
+    }
+  }
+
+  void log_in(Client& client, std::string_view line) {
+    std::istringstream words{std::string(line)};
+    std::string command, name, token, extra;
+    words >> command >> name >> token;
+    const auto account = accounts_.find(name);
+    if (command == "login" && !(words >> extra) && account != accounts_.end() &&
+        same_token(token, account->second.token)) {
+      client.trader = account->second.trader;
+      client.out += "ok logged in\n";
+    } else {
+      client.out += "error: login failed\n";
+      client.closing = true;
+    }
   }
 
   static void transmit(Client& client) {
@@ -160,9 +252,11 @@ class Server {
     else client.broken = errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR;
   }
 
-  Exchange exchange_;
-  std::optional<Journal> journal_;
+  std::map<std::string, Account> accounts_;
+  std::optional<Store> store_;
+  Exchange unsaved_;  // used when there is no store_
   std::vector<Client> clients_;
+  std::vector<Notice> notices_;
   int listener_ = -1;
 };
 
@@ -170,31 +264,35 @@ class Server {
 
 int main(int argc, char** argv) try {
   std::optional<std::uint16_t> port;
+  std::string accounts;
   std::string journal;
+  std::uint64_t snapshot_every = 100'000;
   bool valid = argc % 2 == 1;
   for (int i = 1; valid && i < argc; i += 2) {
     const std::string name = argv[i];
     const std::string value = argv[i + 1];
     if (name == "--port") {
-      std::uint16_t number{};
-      const char* end = value.data() + value.size();
-      const auto [ptr, error] = std::from_chars(value.data(), end, number);
-      valid = error == std::errc{} && ptr == end;
-      port = number;
+      valid = parse_number(value, port.emplace());
+    } else if (name == "--snapshot-every") {
+      valid = parse_number(value, snapshot_every) && snapshot_every > 0;
+    } else if (name == "--accounts") {
+      accounts = value;
     } else if (name == "--journal") {
       journal = value;
     } else {
       valid = false;
     }
   }
-  if (!valid || !port) {
-    std::cerr << "usage: orderbook_server --port <n> [--journal <file>]   (port 0 picks one)\n";
+  if (!valid || !port || accounts.empty()) {
+    std::cerr << "usage: orderbook_server --port <n> --accounts <file> [--journal <file>]\n"
+                 "                        [--snapshot-every <commands>]\n"
+                 "port 0 picks a free one\n";
     return 2;
   }
   std::signal(SIGPIPE, SIG_IGN);
   std::signal(SIGINT, [](int) { stopping = 1; });
   std::signal(SIGTERM, [](int) { stopping = 1; });
-  Server(*port, journal).run();
+  Server(*port, accounts, journal, snapshot_every).run();
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';
   return 1;

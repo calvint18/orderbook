@@ -48,7 +48,7 @@ class NaiveBook {
     std::size_t seen = 0;
     trigger(queue, seen);
     for (std::size_t i = 0; i < queue.size(); ++i) {
-      triggered_.push_back(queue[i].id);
+      triggered_.push_back({queue[i].id, queue[i].trader});
       execute(NewOrder(queue[i]));
       trigger(queue, seen);
     }
@@ -85,12 +85,12 @@ class NaiveBook {
           r.self_trade = true;
           break;
         }
-        cancelled_.push_back(maker->id);
+        cancelled_.push_back({maker->id, maker->trader});
         orders_.erase(maker);
         continue;
       }
       const Quantity n = std::min(left, maker->shown);
-      trades_.push_back({maker->id, order.id, maker->price, n});
+      trades_.push_back({maker->id, order.id, maker->price, n, maker->trader, order.trader});
       left -= n;
       maker->quantity -= n;
       maker->shown -= n;
@@ -222,8 +222,8 @@ class NaiveBook {
   }
   std::vector<Entry> orders_;
   std::vector<Trade> trades_;
-  std::vector<OrderId> cancelled_;
-  std::vector<OrderId> triggered_;
+  std::vector<OrderRef> cancelled_;
+  std::vector<OrderRef> triggered_;
   std::vector<NewOrder> stops_;  // in arrival order
   std::map<OrderId, int> arrival_;
   int arrivals_ = 0;
@@ -260,6 +260,9 @@ int main(int argc, char** argv) {
     OrderBook book;
     NaiveBook model;
     for (int step = 0; step < kSteps; ++step) {
+      if (step % 100 == 99) {  // a saved and reloaded book must carry on identically
+        book = OrderBook::load(book.resting_orders(), book.waiting_orders(), book.last_trade());
+      }
       // Small ranges, so that ids collide and prices cross often.
       const auto id = static_cast<OrderId>(pick(1, 150));
       const Price price = pick(-8, 8);
@@ -296,6 +299,7 @@ int main(int argc, char** argv) {
       CHECK(book.last_trade() == model.last_trade());
       for (const auto& e : model.orders()) {
         CHECK((book.find(e.id) == OrderInfo{e.side, e.price, e.quantity}));
+        CHECK(book.owner(e.id) == e.trader);
       }
       CHECK(!book.best_bid() || !book.best_ask() || *book.best_bid() < *book.best_ask());
     }

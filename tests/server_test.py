@@ -10,9 +10,19 @@ import threading
 import time
 
 
+TOKENS = {"ann": "ann-token-0123456789", "bob": "bob-token-0123456789"}
+directory = tempfile.TemporaryDirectory()
+ACCOUNTS = os.path.join(directory.name, "accounts")
+with open(os.open(ACCOUNTS, os.O_CREAT | os.O_WRONLY, 0o600), "w") as f:
+    f.write("# name trader token\n")
+    f.writelines(f"{name} {i} {token}\n" for i, (name, token) in enumerate(TOKENS.items(), 1))
+
+
 class Server:
     def __init__(self, journal=None):
-        args = [sys.argv[1], "--port", "0"] + (["--journal", journal] if journal else [])
+        args = [sys.argv[1], "--port", "0", "--accounts", ACCOUNTS]
+        if journal:
+            args += ["--journal", journal, "--snapshot-every", "5000"]
         self.process = subprocess.Popen(args, stdout=subprocess.PIPE, text=True)
         while True:
             line = self.process.stdout.readline()
@@ -21,9 +31,12 @@ class Server:
                 self.port = int(match[1])
                 return
 
-    def connect(self):
+    def connect(self, name=None):
         s = socket.create_connection(("127.0.0.1", self.port), timeout=20)
-        return s, s.makefile("r")
+        client = s, s.makefile("r")
+        if name:
+            assert ask(client, f"login {name} {TOKENS[name]}") == ["ok logged in"]
+        return client
 
     def stop(self, sig=signal.SIGTERM):
         self.process.send_signal(sig)
@@ -50,9 +63,17 @@ def ask(client, command):
 
 def test_clients():
     server = Server()
-    a, b = server.connect(), server.connect()
+    a, b = server.connect("ann"), server.connect("bob")
+    a2 = server.connect("ann")
     assert ask(a, "limit X 1 sell 100 5") == ["ok filled=0 resting=5"]
-    assert ask(b, "limit X 2 buy 100 3") == ["trade 3 @ 100 (maker 1, taker 2)", "ok filled=3 resting=0"]
+    assert ask(b, "limit X 2 buy 100 3") == ["trade 3 @ 100", "ok filled=3 resting=0"]
+    for session in a, a2:  # everyone logged in as ann hears about the fill
+        assert session[1].readline() == "* fill X 1 3 @ 100\n"
+    assert ask(b, "cancel X 1") == ["rejected: no such order"]
+    assert ask(b, "cancel X 1 trader=1") == ["error: bad command"]
+    assert ask(a2, "orders X") == ["order 1 sell 100 2", "ok"]
+    assert ask(b, "orders X") == ["ok"]
+    assert ask(b, "book X") == ["ask       100           2  (1)", "ok"]
     assert ask(a, "nonsense") == ["error: bad command"]
 
     for byte in b"cancel X 1\n":  # one byte per packet
@@ -68,15 +89,20 @@ def test_clients():
     a[0].sendall(b"x" * 10_000)
     assert reply(a[1]) == ["error: line too long"]
 
+    for attempt in "book X", "login ann wrong", "login ann", f"login eve {TOKENS['ann']}":
+        stranger = server.connect()
+        stranger[0].sendall(attempt.encode() + b"\nbook X\n")
+        assert stranger[1].read() == "error: login failed\n", attempt
+
     # A client that never reads must not hold up the others.
-    lazy, _ = server.connect()
+    lazy, _ = server.connect("bob")
     lazy.setblocking(False)
     try:
         for _ in range(2000):
             lazy.send(b"book X\n" * 1000)
     except BlockingIOError:
         pass
-    assert ask(server.connect(), "book X")[-1] == "ok"
+    assert ask(server.connect("ann"), "book X")[-1] == "ok"
     assert server.stop() == 0
 
 
@@ -87,7 +113,7 @@ def test_kill_keeps_acknowledged_orders():
         acknowledged = 0
         for round_number in range(8):
             server = Server(journal)
-            client = server.connect()
+            client = server.connect("ann")
             book = ask(client, "book X")
             stored = 0 if "rejected" in book[0] else int(book[0].split()[2])
             assert acknowledged <= stored < next_id, (acknowledged, stored, next_id)
@@ -108,9 +134,18 @@ def test_kill_keeps_acknowledged_orders():
             server.process.wait()
             server.process.stdout.close()
         assert acknowledged > 100
+        assert os.path.exists(journal + ".snapshot") or acknowledged < 5000
         print(f"{acknowledged} acknowledged orders survived 8 kills")
 
 
+def test_accounts_file_must_be_private():
+    os.chmod(ACCOUNTS, 0o644)
+    code = subprocess.run([sys.argv[1], "--port", "0", "--accounts", ACCOUNTS], stderr=subprocess.DEVNULL).returncode
+    os.chmod(ACCOUNTS, 0o600)
+    assert code == 1
+
+
+test_accounts_file_must_be_private()
 test_clients()
 test_kill_keeps_acknowledged_orders()
 print("server tests passed")

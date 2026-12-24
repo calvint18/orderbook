@@ -15,8 +15,9 @@ const char* const kCommandHelp =
     "market              <symbol> <id> <buy|sell> <qty> [options]\n"
     "stop                <symbol> <id> <buy|sell> <stop price> <qty> [options]\n"
     "stoplimit           <symbol> <id> <buy|sell> <stop price> <price> <qty> [options]\n"
-    "cancel              <symbol> <id>\n"
-    "modify              <symbol> <id> <price> <qty>\n"
+    "cancel              <symbol> <id> [trader=<n>]\n"
+    "modify              <symbol> <id> <price> <qty> [trader=<n>]\n"
+    "orders              <symbol> [trader=<n>]\n"
     "book                <symbol>\n"
     "options: trader=<n>  self=resting|incoming  display=<qty>\n"
     "prices are integer ticks\n";
@@ -88,18 +89,63 @@ std::string rejection(Status status) {
   return std::string("rejected: ") + describe(status) + '\n';
 }
 
+std::string outcome(const Result& result) {
+  const std::string note = result.self_trade ? "self-trade: rest of order cancelled\n" : "";
+  if (result.waiting) return note + "ok waiting\n";
+  return note + "ok filled=" + std::to_string(result.filled) +
+         " resting=" + std::to_string(result.resting) + '\n';
+}
+
 std::string describe(const Result& result) {
   if (!result.ok()) return rejection(result.status);
   std::ostringstream out;
-  for (OrderId id : result.triggered) out << "triggered " << id << '\n';
+  for (const OrderRef& o : result.triggered) out << "triggered " << o.id << '\n';
   for (const Trade& t : result.trades) {
     out << "trade " << t.quantity << " @ " << t.price << " (maker " << t.maker << ", taker "
         << t.taker << ")\n";
   }
-  for (OrderId id : result.cancelled) out << "self-trade: cancelled " << id << '\n';
-  if (result.self_trade) out << "self-trade: rest of order cancelled\n";
-  if (result.waiting) out << "ok waiting\n";
-  else out << "ok filled=" << result.filled << " resting=" << result.resting << '\n';
+  for (const OrderRef& o : result.cancelled) out << "self-trade: cancelled " << o.id << '\n';
+  out << outcome(result);
+  return out.str();
+}
+
+// The view of the trader who sent order `id`.
+std::string describe_own(const std::string& symbol, OrderId id, const Result& result,
+                         std::vector<Notice>& notices) {
+  if (!result.ok()) return rejection(result.status);
+  std::ostringstream out;
+  const auto notify = [&](TraderId trader, const char* what, OrderId order,
+                          const std::string& detail) {
+    if (trader == 0) return;
+    notices.push_back({trader, std::string("* ") + what + ' ' + symbol + ' ' +
+                                   std::to_string(order) + detail + '\n'});
+  };
+  for (const OrderRef& o : result.triggered) notify(o.trader, "triggered", o.id, "");
+  for (const Trade& t : result.trades) {
+    const std::string detail = std::to_string(t.quantity) + " @ " + std::to_string(t.price);
+    if (t.maker == id || t.taker == id) out << "trade " << detail << '\n';
+    if (t.maker != id) notify(t.maker_trader, "fill", t.maker, ' ' + detail);
+    if (t.taker != id) notify(t.taker_trader, "fill", t.taker, ' ' + detail);
+  }
+  for (const OrderRef& o : result.cancelled) {
+    notify(o.trader, "cancelled", o.id, " (self-trade)");
+  }
+  out << outcome(result);
+  return out.str();
+}
+
+std::string describe_orders(const OrderBook& book, TraderId trader) {
+  std::ostringstream out;
+  const auto side = [](const NewOrder& o) { return o.side == Side::Buy ? " buy " : " sell "; };
+  for (const auto& [o, displayed] : book.resting_orders()) {
+    if (trader != 0 && o.trader != trader) continue;
+    out << "order " << o.id << side(o) << o.price << ' ' << o.quantity << '\n';
+  }
+  for (const NewOrder& o : book.waiting_orders()) {
+    if (trader != 0 && o.trader != trader) continue;
+    out << "stop " << o.id << side(o) << o.stop_price << ' ' << o.quantity << '\n';
+  }
+  out << "ok\n";
   return out.str();
 }
 
@@ -130,15 +176,27 @@ std::optional<Command> parse_command(std::string_view line) {
     if (words.size() != 2) return std::nullopt;
     return command;
   }
+  // cancel, modify and orders take trader= as an optional last word.
+  const auto parse_trader = [&](std::size_t at) {
+    return words.size() == at ||
+           (words.size() == at + 1 && words[at].starts_with("trader=") &&
+            parse_option(words[at], order));
+  };
+  if (name == "orders") {
+    command.kind = Command::Kind::Orders;
+    if (!parse_trader(2)) return std::nullopt;
+    return command;
+  }
   if (words.size() < 3 || !parse(words[2], order.id)) return std::nullopt;
   if (name == "cancel") {
     command.kind = Command::Kind::Cancel;
-    if (words.size() != 3) return std::nullopt;
+    if (!parse_trader(3)) return std::nullopt;
     return command;
   }
   if (name == "modify") {
     command.kind = Command::Kind::Modify;
-    if (words.size() != 5 || !parse(words[3], order.price) || !parse(words[4], order.quantity)) {
+    if (words.size() < 5 || !parse(words[3], order.price) ||
+        !parse(words[4], order.quantity) || !parse_trader(5)) {
       return std::nullopt;
     }
     return command;
@@ -168,7 +226,13 @@ std::optional<Command> parse_command(std::string_view line) {
   return command;
 }
 
-std::string Exchange::execute(const Command& command) {
+std::string Exchange::execute(const Command& command) { return run(command, nullptr); }
+
+std::string Exchange::execute(const Command& command, std::vector<Notice>& notices) {
+  return run(command, &notices);
+}
+
+std::string Exchange::run(const Command& command, std::vector<Notice>* notices) {
   // Only adding an order creates a book, so typos in other commands do not.
   auto it = books_.find(command.symbol);
   if (it == books_.end()) {
@@ -177,14 +241,79 @@ std::string Exchange::execute(const Command& command) {
   }
   OrderBook& book = it->second;
   const NewOrder& order = command.order;
-  switch (command.kind) {
-    case Command::Kind::Add: return describe(book.add(order));
-    case Command::Kind::Modify: return describe(book.modify(order.id, order.price, order.quantity));
-    case Command::Kind::Book: return describe(book);
-    case Command::Kind::Cancel: break;
+  if (command.kind == Command::Kind::Book) return describe(book);
+  if (command.kind == Command::Kind::Orders) return describe_orders(book, order.trader);
+
+  // Someone else's order looks exactly like one that does not exist.
+  const bool existing = command.kind != Command::Kind::Add;
+  if (existing && order.trader != 0 && book.owner(order.id) != order.trader) {
+    return rejection(Status::UnknownOrder);
   }
-  const Status status = book.cancel(order.id);
-  return status == Status::Accepted ? "ok cancelled\n" : rejection(status);
+  if (command.kind == Command::Kind::Cancel) {
+    const Status status = book.cancel(order.id);
+    return status == Status::Accepted ? "ok cancelled\n" : rejection(status);
+  }
+  const Result result = existing ? book.modify(order.id, order.price, order.quantity)
+                                 : book.add(order);
+  return notices ? describe_own(command.symbol, order.id, result, *notices) : describe(result);
+}
+
+// One line per book, followed by its resting orders and its waiting stops:
+//   book <symbol> <last trade or -> <resting> <waiting>
+//   <id> <side> <type> <price> <quantity> <trader> <self> <stop> <display> <displayed>
+void Exchange::save(std::ostream& out) const {
+  const auto write = [&](const NewOrder& o, Quantity displayed) {
+    out << o.id << ' ' << static_cast<int>(o.side) << ' ' << static_cast<int>(o.type) << ' '
+        << o.price << ' ' << o.quantity << ' ' << o.trader << ' ' << static_cast<int>(o.self_trade)
+        << ' ' << o.stop_price << ' ' << o.display << ' ' << displayed << '\n';
+  };
+  for (const auto& [symbol, book] : books_) {
+    const auto resting = book.resting_orders();
+    const auto waiting = book.waiting_orders();
+    const auto last = book.last_trade();
+    out << "book " << symbol << ' ' << (last ? std::to_string(*last) : "-") << ' '
+        << resting.size() << ' ' << waiting.size() << '\n';
+    for (const auto& [order, displayed] : resting) write(order, displayed);
+    for (const NewOrder& order : waiting) write(order, 0);
+  }
+}
+
+Exchange Exchange::load(std::istream& in) {
+  const auto check = [](bool valid) {
+    if (!valid) throw std::runtime_error("invalid snapshot");
+  };
+  const auto read = [&] {
+    SavedOrder saved;
+    NewOrder& o = saved.order;
+    int side = 0, type = 0, self = 0;
+    in >> o.id >> side >> type >> o.price >> o.quantity >> o.trader >> self >> o.stop_price >>
+        o.display >> saved.displayed;
+    check(!in.fail() && (side == 0 || side == 1) && (self == 0 || self == 1) && type >= 0 &&
+          type <= static_cast<int>(OrderType::StopLimit));
+    o.side = static_cast<Side>(side);
+    o.type = static_cast<OrderType>(type);
+    o.self_trade = static_cast<SelfTrade>(self);
+    return saved;
+  };
+  Exchange exchange;
+  std::string word, symbol, last_text;
+  while (in >> word) {
+    std::size_t resting_count = 0, waiting_count = 0;
+    in >> symbol >> last_text >> resting_count >> waiting_count;
+    check(!in.fail() && word == "book" && valid_symbol(symbol));
+    std::optional<Price> last;
+    if (last_text != "-") check(parse(last_text, last.emplace()));
+    std::vector<SavedOrder> resting;
+    std::vector<NewOrder> waiting;
+    for (std::size_t i = 0; i < resting_count; ++i) resting.push_back(read());
+    for (std::size_t i = 0; i < waiting_count; ++i) waiting.push_back(read().order);
+    try {
+      check(exchange.books_.emplace(symbol, OrderBook::load(resting, waiting, last)).second);
+    } catch (const std::invalid_argument&) {
+      check(false);
+    }
+  }
+  return exchange;
 }
 
 void Exchange::replay(std::string_view line) {

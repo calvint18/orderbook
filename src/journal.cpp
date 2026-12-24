@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 
 namespace orderbook {
@@ -86,24 +87,40 @@ void sync_directory(const std::string& path) {
   if (result != 0) fail("sync directory");
 }
 
+void write_all(int fd, std::string_view data) {
+  while (!data.empty()) {
+    const ssize_t n = ::write(fd, data.data(), data.size());
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0) fail("write");
+    data.remove_prefix(static_cast<std::size_t>(n));
+  }
+}
+
+struct File {  // closes itself
+  int fd;
+  ~File() {
+    if (fd >= 0) ::close(fd);
+  }
+};
+
+constexpr char kSnapshotHeader[] = "orderbook-snapshot-1";
+
 }  // namespace
 
-Journal::Journal(const std::string& path, const std::function<void(std::string_view)>& replay) {
+Journal::Journal(const std::string& path) : path_(path) {
   fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
   if (fd_ < 0) fail("open " + path);
-  try {
-    load(path, replay);
-  } catch (...) {
+  if (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+    const int error = errno;
     ::close(fd_);
-    throw;
+    errno = error;
+    fail("lock " + path);
   }
 }
 
 Journal::~Journal() { ::close(fd_); }
 
-void Journal::load(const std::string& path,
-                   const std::function<void(std::string_view)>& replay) {
-  if (::flock(fd_, LOCK_EX | LOCK_NB) != 0) fail("lock " + path);
+void Journal::load(const std::function<void(std::string_view)>& replay, std::uint64_t start) {
   const std::string content = read_all(fd_);
   const std::string_view all = content;
 
@@ -122,17 +139,30 @@ void Journal::load(const std::string& path,
       damaged = true;
       continue;  // keep looking: is there anything valid after this?
     }
-    if (damaged || !entry || entry->sequence != sequence_) {
-      throw std::runtime_error("journal: " + path + " is corrupt after record " +
-                               std::to_string(sequence_));
+    // The first record may be any that the snapshot does not leave a gap to.
+    const bool expected = entry && (good == 0 ? entry->sequence <= start
+                                              : entry->sequence == sequence_);
+    if (damaged || !expected) {
+      throw std::runtime_error("journal: " + path_ + " is corrupt at byte " +
+                               std::to_string(good));
     }
-    ++sequence_;
+    sequence_ = entry->sequence + 1;
     good = at;
-    replay(entry->record);
+    if (entry->sequence >= start) replay(entry->record);
   }
-  if (damaged && ::ftruncate(fd_, static_cast<off_t>(good)) != 0) fail("truncate");
+  if (sequence_ < start) {  // the snapshot has everything that is here
+    sequence_ = start;
+    good = 0;
+  }
+  if (good < all.size() && ::ftruncate(fd_, static_cast<off_t>(good)) != 0) fail("truncate");
   if (::fsync(fd_) != 0) fail("sync");
-  sync_directory(path);
+  sync_directory(path_);
+}
+
+void Journal::clear() {
+  if (!pending_.empty()) throw std::runtime_error("journal: clear before sync");
+  if (::ftruncate(fd_, 0) != 0) fail("truncate");
+  if (::fsync(fd_) != 0) fail("sync");
 }
 
 void Journal::append(std::string_view record) {
@@ -150,15 +180,72 @@ void Journal::append(std::string_view record) {
 
 void Journal::sync() {
   if (pending_.empty()) return;
-  std::string_view left = pending_;
-  while (!left.empty()) {
-    const ssize_t n = ::write(fd_, left.data(), left.size());
-    if (n < 0 && errno == EINTR) continue;
-    if (n < 0) fail("write");
-    left.remove_prefix(static_cast<std::size_t>(n));
-  }
+  write_all(fd_, pending_);
   if (::fsync(fd_) != 0) fail("sync");
   pending_.clear();
+}
+
+// The journal is opened first, because its lock also protects the snapshot.
+Store::Store(const std::string& path, std::uint64_t snapshot_every)
+    : snapshot_path_(path + ".snapshot"), snapshot_every_(snapshot_every), journal_(path) {
+  const File file{::open(snapshot_path_.c_str(), O_RDONLY | O_CLOEXEC)};
+  if (file.fd >= 0) {
+    // First line: name, and the crc32 of everything after it. Then the number
+    // of the first journal record that is not included, and the books.
+    const std::string content = read_all(file.fd);
+    const auto newline = content.find('\n');
+    std::istringstream header(content.substr(0, newline));
+    std::string name;
+    std::uint32_t crc = 0;
+    header >> name >> std::hex >> crc;
+    if (newline == std::string::npos || !header || name != kSnapshotHeader ||
+        crc != crc32(std::string_view(content).substr(newline + 1))) {
+      throw std::runtime_error("journal: " + snapshot_path_ + " is corrupt");
+    }
+    std::istringstream body(content.substr(newline + 1));
+    body >> snapshot_sequence_;
+    if (!body) throw std::runtime_error("journal: " + snapshot_path_ + " is corrupt");
+    exchange_ = Exchange::load(body);
+  } else if (errno != ENOENT) {
+    fail("open " + snapshot_path_);
+  }
+  journal_.load(
+      [&](std::string_view command) {
+        exchange_.replay(command);
+        ++replayed_;
+      },
+      snapshot_sequence_);
+}
+
+void Store::sync() {
+  journal_.sync();
+  if (journal_.next_sequence() - snapshot_sequence_ >= snapshot_every_) snapshot();
+}
+
+// The new snapshot replaces the old one in a single step, and the journal is
+// cleared only after that. A crash in between leaves records that the snapshot
+// already has, which load() skips by number.
+void Store::snapshot() {
+  journal_.sync();
+  std::ostringstream body;
+  body << journal_.next_sequence() << '\n';
+  exchange_.save(body);
+  const std::string text = body.str();
+  std::ostringstream header;
+  header << kSnapshotHeader << ' ' << std::hex << crc32(text) << '\n';
+
+  const std::string temporary = snapshot_path_ + ".new";
+  {
+    const File file{::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)};
+    if (file.fd < 0) fail("open " + temporary);
+    write_all(file.fd, header.str());
+    write_all(file.fd, text);
+    if (::fsync(file.fd) != 0) fail("sync " + temporary);
+  }
+  if (std::rename(temporary.c_str(), snapshot_path_.c_str()) != 0) fail("rename " + temporary);
+  sync_directory(snapshot_path_);
+  snapshot_sequence_ = journal_.next_sequence();
+  journal_.clear();
 }
 
 }  // namespace orderbook
