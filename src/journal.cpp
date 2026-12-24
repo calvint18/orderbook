@@ -2,8 +2,15 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/wait.h>
+#ifdef __linux__
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#endif
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -103,27 +110,66 @@ struct File {  // closes itself
   }
 };
 
-constexpr char kSnapshotHeader[] = "orderbook-snapshot-1";
+constexpr char kSnapshotHeader[] = "orderbook-snapshot-3";
+
+// All but standard input, output and error.
+void close_files() {
+#ifdef __linux__
+  if (::syscall(SYS_close_range, 3u, ~0u, 0u) == 0) return;
+#endif
+  const int limit = static_cast<int>(std::min(::sysconf(_SC_OPEN_MAX), 65'536L));
+  for (int fd = 3; fd < limit; ++fd) ::close(fd);
+}
 
 }  // namespace
 
 Journal::Journal(const std::string& path) : path_(path) {
-  fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
-  if (fd_ < 0) fail("open " + path);
-  if (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
-    const int error = errno;
-    ::close(fd_);
-    errno = error;
-    fail("lock " + path);
+  const std::string lock_path = path + ".lock";
+  lock_ = ::open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  if (lock_ < 0) fail("open " + lock_path);
+  try {
+    if (::flock(lock_, LOCK_EX | LOCK_NB) != 0) fail("lock " + lock_path);
+    open_file();
+  } catch (...) {
+    ::close(lock_);
+    throw;
   }
 }
 
-Journal::~Journal() { ::close(fd_); }
+Journal::~Journal() {
+  ::close(fd_);
+  ::close(lock_);
+}
+
+void Journal::open_file() {
+  fd_ = ::open(path_.c_str(), O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+  if (fd_ < 0) fail("open " + path_);
+}
 
 void Journal::load(const std::function<void(std::string_view)>& replay, std::uint64_t start) {
-  const std::string content = read_all(fd_);
-  const std::string_view all = content;
+  const File old{::open((path_ + ".old").c_str(), O_RDONLY | O_CLOEXEC)};
+  if (old.fd >= 0) {
+    has_old_ = true;
+    load_file(read_all(old.fd), replay, start, false);
+  } else if (errno != ENOENT) {
+    fail("open " + path_ + ".old");
+  }
+  load_file(read_all(fd_), replay, start, true);
+  if (sequence_ < start) {  // the snapshot has everything that is here
+    sequence_ = start;
+    if (::ftruncate(fd_, 0) != 0) fail("truncate");
+  }
+  if (::fsync(fd_) != 0) fail("sync");
+  if (sequence_ > 0 && ::lseek(fd_, 0, SEEK_END) == 0) mark_start();
+  sync_directory(path_);
+}
 
+// Only the last file can end in an unfinished write: the one before it was
+// synced before it was put aside.
+void Journal::load_file(const std::string& content,
+                        const std::function<void(std::string_view)>& replay, std::uint64_t start,
+                        bool last_file) {
+  const std::string_view all = content;
   std::size_t good = 0;  // end of the last valid record
   bool damaged = false;
   for (std::size_t at = 0; at < all.size();) {
@@ -140,29 +186,43 @@ void Journal::load(const std::function<void(std::string_view)>& replay, std::uin
       continue;  // keep looking: is there anything valid after this?
     }
     // The first record may be any that the snapshot does not leave a gap to.
-    const bool expected = entry && (good == 0 ? entry->sequence <= start
-                                              : entry->sequence == sequence_);
+    const bool expected = entry && (any_ ? entry->sequence == sequence_ : entry->sequence <= start);
     if (damaged || !expected) {
-      throw std::runtime_error("journal: " + path_ + " is corrupt at byte " +
+      throw std::runtime_error("journal: " + path_ + " is corrupt after byte " +
                                std::to_string(good));
     }
+    any_ = true;
     sequence_ = entry->sequence + 1;
     good = at;
-    if (entry->sequence >= start) replay(entry->record);
+    if (entry->sequence >= start && !entry->record.empty()) replay(entry->record);
   }
-  if (sequence_ < start) {  // the snapshot has everything that is here
-    sequence_ = start;
-    good = 0;
-  }
-  if (good < all.size() && ::ftruncate(fd_, static_cast<off_t>(good)) != 0) fail("truncate");
-  if (::fsync(fd_) != 0) fail("sync");
+  if (!damaged) return;
+  if (!last_file) throw std::runtime_error("journal: " + path_ + ".old is corrupt");
+  if (::ftruncate(fd_, static_cast<off_t>(good)) != 0) fail("truncate");
+}
+
+void Journal::rotate() {
+  if (!pending_.empty()) throw std::runtime_error("journal: rotate before sync");
+  if (has_old_) throw std::runtime_error("journal: rotate before drop_old");
+  if (std::rename(path_.c_str(), (path_ + ".old").c_str()) != 0) fail("rename " + path_);
+  has_old_ = true;
+  ::close(fd_);
+  open_file();
+  mark_start();
   sync_directory(path_);
 }
 
-void Journal::clear() {
-  if (!pending_.empty()) throw std::runtime_error("journal: clear before sync");
-  if (::ftruncate(fd_, 0) != 0) fail("truncate");
-  if (::fsync(fd_) != 0) fail("sync");
+// An empty record. Its number shows that earlier ones existed, so a lost
+// snapshot is noticed even if nothing has been logged since.
+void Journal::mark_start() {
+  append({});
+  sync();
+}
+
+void Journal::drop_old() {
+  if (std::remove((path_ + ".old").c_str()) != 0) fail("remove " + path_ + ".old");
+  sync_directory(path_);
+  has_old_ = false;
 }
 
 void Journal::append(std::string_view record) {
@@ -215,18 +275,42 @@ Store::Store(const std::string& path, std::uint64_t snapshot_every)
         ++replayed_;
       },
       snapshot_sequence_);
+
+  // Tidy up after a snapshot that did not finish.
+  const std::filesystem::path snapshot(snapshot_path_);
+  const auto directory = snapshot.has_parent_path() ? snapshot.parent_path() : ".";
+  const std::string leftover = snapshot.filename().string() + ".new.";
+  for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+    if (entry.path().filename().string().starts_with(leftover)) {
+      std::filesystem::remove(entry.path());
+    }
+  }
+  if (journal_.has_old()) {
+    // Everything is in memory now. The snapshot covers both files, so the
+    // current one does not need to be rotated.
+    write_snapshot();
+    install_snapshot();
+  }
+}
+
+Store::~Store() {
+  try {
+    finish_snapshot(true);
+  } catch (const std::exception&) {
+    // The journal still has everything; the next start tidies up.
+  }
 }
 
 void Store::sync() {
   journal_.sync();
-  if (journal_.next_sequence() - snapshot_sequence_ >= snapshot_every_) snapshot();
+  finish_snapshot(false);
+  if (!snapshot_running() && journal_.next_sequence() - snapshot_sequence_ >= snapshot_every_) {
+    start_snapshot();
+  }
 }
 
-// The new snapshot replaces the old one in a single step, and the journal is
-// cleared only after that. A crash in between leaves records that the snapshot
-// already has, which load() skips by number.
-void Store::snapshot() {
-  journal_.sync();
+void Store::write_snapshot() {
+  temporary_ = snapshot_path_ + ".new." + std::to_string(::getpid());
   std::ostringstream body;
   body << journal_.next_sequence() << '\n';
   exchange_.save(body);
@@ -234,18 +318,63 @@ void Store::snapshot() {
   std::ostringstream header;
   header << kSnapshotHeader << ' ' << std::hex << crc32(text) << '\n';
 
-  const std::string temporary = snapshot_path_ + ".new";
-  {
-    const File file{::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)};
-    if (file.fd < 0) fail("open " + temporary);
-    write_all(file.fd, header.str());
-    write_all(file.fd, text);
-    if (::fsync(file.fd) != 0) fail("sync " + temporary);
-  }
-  if (std::rename(temporary.c_str(), snapshot_path_.c_str()) != 0) fail("rename " + temporary);
+  const File file{::open(temporary_.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)};
+  if (file.fd < 0) fail("open " + temporary_);
+  write_all(file.fd, header.str());
+  write_all(file.fd, text);
+  if (::fsync(file.fd) != 0) fail("sync " + temporary_);
+}
+
+// The new snapshot replaces the old one in a single step, and old records are
+// deleted only after that. A crash in between leaves records that the snapshot
+// already has, which load() skips by number.
+void Store::install_snapshot() {
+  if (std::rename(temporary_.c_str(), snapshot_path_.c_str()) != 0) fail("rename " + temporary_);
   sync_directory(snapshot_path_);
+  journal_.drop_old();
+}
+
+void Store::start_snapshot() {
+  finish_snapshot(true);
+  journal_.sync();
+  journal_.rotate();
   snapshot_sequence_ = journal_.next_sequence();
-  journal_.clear();
+
+  const pid_t child = ::fork();
+  if (child < 0) fail("fork");
+  if (child == 0) {
+#ifdef __linux__
+    ::prctl(PR_SET_PDEATHSIG, SIGKILL);  // if the parent dies, so does this
+#endif
+    // Let go of the parent's files, or its connections and lock would stay
+    // open for as long as this takes. Only the parent installs the result: a
+    // child that outlives it must not replace a newer snapshot.
+    close_files();
+    try {
+      write_snapshot();
+      ::_exit(0);
+    } catch (...) {
+      ::_exit(1);
+    }
+  }
+  child_ = child;
+  temporary_ = snapshot_path_ + ".new." + std::to_string(child);
+}
+
+void Store::finish_snapshot(bool wait) {
+  if (!snapshot_running()) return;
+  int status = 0;
+  pid_t done;
+  do {
+    done = ::waitpid(child_, &status, wait ? 0 : WNOHANG);
+  } while (done < 0 && errno == EINTR);
+  if (done == 0) return;
+  child_ = 0;
+  if (done < 0) fail("wait for snapshot");
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    throw std::runtime_error("journal: writing the snapshot failed");
+  }
+  install_snapshot();
 }
 
 }  // namespace orderbook

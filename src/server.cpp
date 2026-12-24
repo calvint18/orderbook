@@ -2,9 +2,11 @@
 //   orderbook_server --port <n> --accounts <file> [--journal <file>]
 //                    [--snapshot-every <commands>]
 //
-// Each line of the accounts file is "<name> <trader number> <token>". A client
+// Each line of the accounts file is "<name> <trader number> <token>", with
+// "operator" at the end for someone who may also run auctions. A client
 // sends "login <name> <token>" first and then acts only for that trader. It is
-// told about its other orders in lines that start with "* ".
+// told about fills and other events in numbered lines that start with "* ", and
+// "events <number>" lists those after that number.
 //
 // One thread and one poll loop. Each round reads from every ready client, runs
 // the commands, syncs the journal once, and only then sends the replies.
@@ -20,6 +22,7 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <csignal>
 #include <cstring>
 #include <fstream>
@@ -41,8 +44,9 @@ namespace {
 constexpr std::size_t kMaxClients = 256;
 constexpr std::size_t kMaxLine = 256;
 constexpr std::size_t kMaxUnsent = 1 << 20;   // stop reading from a client that lags this far
-constexpr std::size_t kMaxNotices = 1 << 23;  // and disconnect it at this point
+constexpr std::size_t kMaxEvents = 1 << 23;  // and disconnect it at this point
 constexpr std::size_t kMinToken = 16;
+constexpr std::chrono::seconds kLoginTime{5};
 
 volatile std::sig_atomic_t stopping = 0;
 
@@ -60,6 +64,7 @@ bool parse_number(const std::string& text, T& value) {
 struct Account {
   TraderId trader;
   std::string token;
+  bool is_operator = false;  // may run auctions
 };
 
 std::map<std::string, Account> read_accounts(const std::string& path) {
@@ -73,9 +78,13 @@ std::map<std::string, Account> read_accounts(const std::string& path) {
   while (std::getline(in, line)) {
     if (line.empty() || line[0] == '#') continue;
     std::istringstream words(line);
-    std::string name, extra;
+    std::string name, role;
     Account account{};
-    if (!(words >> name >> account.trader >> account.token) || words >> extra ||
+    const bool complete = static_cast<bool>(words >> name >> account.trader >> account.token);
+    account.is_operator = static_cast<bool>(words >> role);
+    std::string extra;
+    if (!complete || words >> extra ||
+        (account.is_operator && role != "operator") ||
         account.trader == 0 || account.token.size() < kMinToken ||
         !traders.insert(account.trader).second || !accounts.emplace(name, account).second) {
       throw std::runtime_error(path + ": each line needs a unique name, a unique trader number " +
@@ -98,8 +107,10 @@ bool same_token(std::string_view a, std::string_view b) {
 struct Client {
   int fd;
   TraderId trader = 0;  // 0 until logged in
+  bool is_operator = false;
   std::string in;
   std::string out;
+  std::chrono::steady_clock::time_point connected{};
   bool closing = false;  // no more input; close once `out` is sent
   bool broken = false;
 };
@@ -155,8 +166,10 @@ class Server {
       if (store_) store_->sync();
       for (Client& c : clients_) transmit(c);
 
-      std::erase_if(clients_, [](const Client& c) {
-        const bool done = c.broken || (c.closing && c.out.empty());
+      const auto now = std::chrono::steady_clock::now();
+      std::erase_if(clients_, [&](const Client& c) {
+        const bool never_logged_in = c.trader == 0 && now - c.connected > kLoginTime;
+        const bool done = c.broken || (c.closing && c.out.empty()) || never_logged_in;
         if (done) ::close(c.fd);
         return done;
       });
@@ -171,7 +184,7 @@ class Server {
       ::fcntl(fd, F_SETFL, O_NONBLOCK);
       const int on = 1;
       ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
-      clients_.push_back({.fd = fd, .trader = 0, .in = {}, .out = {}});
+      clients_.push_back({.fd = fd, .trader = 0, .is_operator = false, .in = {}, .out = {}, .connected = std::chrono::steady_clock::now()});
     }
   }
 
@@ -212,20 +225,26 @@ class Server {
     std::string signed_line(line);
     if (!line.empty() && line.back() == '\r') signed_line.pop_back();
     const bool impersonates = line.find("trader=") != std::string_view::npos;
-    if (!line.starts_with("book")) signed_line += " trader=" + std::to_string(client.trader);
+    const bool about_symbol =
+        line.starts_with("book") || line.starts_with("auction") || line.starts_with("uncross");
+    if (!about_symbol) signed_line += " trader=" + std::to_string(client.trader);
     const auto command = impersonates ? std::nullopt : parse_command(signed_line);
+    if (command && command->runs_auction() && !client.is_operator) {
+      client.out += "rejected: only an operator can run auctions\n";
+      return;
+    }
     if (!command) {
       client.out += "error: bad command\n";
       return;
     }
     if (store_ && command->changes_state()) store_->log(signed_line);
-    notices_.clear();
-    client.out += (store_ ? store_->exchange() : unsaved_).execute(*command, notices_);
-    for (const Notice& notice : notices_) {
+    events_.clear();
+    client.out += (store_ ? store_->exchange() : unsaved_).execute(*command, events_);
+    for (const Event& event : events_) {
       for (Client& other : clients_) {
-        if (other.trader != notice.trader || other.closing || other.broken) continue;
-        other.out += notice.text;
-        if (other.out.size() > kMaxNotices) other.broken = true;
+        if (other.trader != event.trader || other.closing || other.broken) continue;
+        other.out += event.text;
+        if (other.out.size() > kMaxEvents) other.broken = true;
       }
     }
   }
@@ -238,7 +257,10 @@ class Server {
     if (command == "login" && !(words >> extra) && account != accounts_.end() &&
         same_token(token, account->second.token)) {
       client.trader = account->second.trader;
-      client.out += "ok logged in\n";
+      client.is_operator = account->second.is_operator;
+      client.out += "ok logged in, last event " +
+                    std::to_string((store_ ? store_->exchange() : unsaved_).last_event(client.trader)) +
+                    '\n';
     } else {
       client.out += "error: login failed\n";
       client.closing = true;
@@ -256,7 +278,7 @@ class Server {
   std::optional<Store> store_;
   Exchange unsaved_;  // used when there is no store_
   std::vector<Client> clients_;
-  std::vector<Notice> notices_;
+  std::vector<Event> events_;
   int listener_ = -1;
 };
 

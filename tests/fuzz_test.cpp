@@ -2,6 +2,8 @@
 // unsorted list, scanned in full for every match) and requires identical
 // results and identical book state after every step.
 #include <algorithm>
+#include <iterator>
+#include <limits>
 #include <map>
 #include <random>
 #include <string>
@@ -38,12 +40,83 @@ class NaiveBook {
     return r;
   }
 
-  Result submit(const NewOrder& order) {
+  Status open_auction() {
+    if (auction_) return Status::AuctionOpen;
+    auction_ = true;
+    return Status::Accepted;
+  }
+
+  // Tries every price in a range wider than any order's.
+  std::optional<AuctionPrice> auction_price(std::optional<Price> reference) const {
+    constexpr Price kEdge = 40;
+    std::vector<AuctionPrice> best;
+    for (Price p = -kEdge; p <= kEdge; ++p) {
+      std::int64_t buys = 0, sells = 0;
+      for (const Entry& e : orders_) {
+        if (e.side == Side::Buy && e.price >= p) buys += e.quantity;
+        if (e.side == Side::Sell && e.price <= p) sells += e.quantity;
+      }
+      const AuctionPrice now{p, static_cast<TotalQuantity>(std::min(buys, sells)), buys - sells};
+      const auto rank = [](const AuctionPrice& a) {
+        return std::pair{a.volume, -std::abs(a.imbalance)};
+      };
+      if (!best.empty() && rank(now) > rank(best[0])) best.clear();
+      if (best.empty() || rank(now) == rank(best[0])) best.push_back(now);
+    }
+    if (best[0].volume == 0) return std::nullopt;
+    if (!reference) reference = last_;
+    if (!reference) {
+      if (best.front().price > -kEdge) return best.front();
+      if (best.back().price < kEdge) return best.back();
+      return std::nullopt;
+    }
+    return *std::ranges::min_element(best, {}, [&](const AuctionPrice& a) {
+      return std::abs(a.price - *reference);
+    });
+  }
+
+  AuctionResult close_auction(std::optional<Price> reference) {
+    AuctionResult out;
+    if (!auction_) {
+      out.result.status = Status::NoAuction;
+      return out;
+    }
     trades_.clear();
     cancelled_.clear();
     triggered_.clear();
-    Result r = execute(order);
-    if (!r.ok()) return r;
+    out.price = auction_price(reference);
+    auction_ = false;
+    for (TotalQuantity left = out.price ? out.price->volume : 0; left > 0;) {
+      const auto buy = first(Side::Buy);
+      const auto sell = first(Side::Sell);
+      const Quantity n = std::min({static_cast<Quantity>(left), buy->shown, sell->shown});
+      const OrderId sell_id = sell->id;
+      trades_.push_back({buy->id, sell_id, out.price->price, n, buy->trader, sell->trader});
+      left -= n;
+      take(buy, n);
+      take(std::ranges::find(orders_, sell_id, &NewOrder::id), n);
+    }
+    for (const Side side : {Side::Buy, Side::Sell}) {
+      std::vector<Entry> unfilled;
+      std::ranges::copy_if(orders_, std::back_inserter(unfilled), [&](const Entry& e) {
+        return e.side == side && e.type == OrderType::IOC;
+      });
+      std::ranges::stable_sort(unfilled, [&](const Entry& a, const Entry& b) {
+        return side == Side::Buy ? a.price > b.price : a.price < b.price;
+      });
+      for (const Entry& e : unfilled) {
+        cancelled_.push_back({e.id, e.trader});
+        cancel(e.id);
+      }
+    }
+    run_stops();
+    out.result.trades = trades_;
+    out.result.cancelled = cancelled_;
+    out.result.triggered = triggered_;
+    return out;
+  }
+
+  void run_stops() {
     std::vector<NewOrder> queue;
     std::size_t seen = 0;
     trigger(queue, seen);
@@ -52,6 +125,15 @@ class NaiveBook {
       execute(NewOrder(queue[i]));
       trigger(queue, seen);
     }
+  }
+
+  Result submit(const NewOrder& order) {
+    trades_.clear();
+    cancelled_.clear();
+    triggered_.clear();
+    Result r = execute(order);
+    if (!r.ok()) return r;
+    run_stops();
     r.filled = 0;
     for (const Trade& t : trades_) {
       if (t.maker == order.id || t.taker == order.id) r.filled += t.quantity;
@@ -66,6 +148,21 @@ class NaiveBook {
 
   Result execute(const NewOrder& order) {
     Result r;
+    if (auction_) {
+      if (order.type == OrderType::PostOnly || order.type == OrderType::FOK) {
+        r.status = Status::NotInAuction;
+        return r;
+      }
+      NewOrder entry = order;
+      if (order.type == OrderType::Market) {
+        entry.price = order.side == Side::Buy ? std::numeric_limits<Price>::max()
+                                              : std::numeric_limits<Price>::min();
+        entry.type = OrderType::IOC;
+      }
+      rest(entry, order.quantity);
+      r.resting = order.quantity;
+      return r;
+    }
     if (order.type == OrderType::PostOnly && best(order) != orders_.end()) {
       r.status = Status::WouldCross;
     } else if (order.type == OrderType::FOK) {  // try it out on a copy
@@ -92,12 +189,7 @@ class NaiveBook {
       const Quantity n = std::min(left, maker->shown);
       trades_.push_back({maker->id, order.id, maker->price, n, maker->trader, order.trader});
       left -= n;
-      maker->quantity -= n;
-      maker->shown -= n;
-      if (maker->shown > 0) continue;
-      const Entry refill = *maker;  // leaves, and rejoins as the newest order
-      orders_.erase(maker);
-      if (refill.quantity > 0) rest(refill, refill.quantity);
+      take(maker, n);
     }
     r.filled = order.quantity - left;
     if (left > 0 && !r.self_trade &&
@@ -157,6 +249,7 @@ class NaiveBook {
 
   const std::vector<Entry>& orders() const { return orders_; }
   std::size_t waiting_stops() const { return stops_.size(); }
+  bool in_auction() const { return auction_; }
   std::optional<Price> last_trade() const { return last_; }
 
  private:
@@ -164,6 +257,20 @@ class NaiveBook {
     Entry entry{order, order.display ? std::min(order.display, quantity) : quantity};
     entry.quantity = quantity;
     orders_.push_back(entry);
+  }
+  void take(std::vector<Entry>::iterator maker, Quantity n) {
+    maker->quantity -= n;
+    maker->shown -= n;
+    if (maker->shown > 0) return;
+    const Entry refill = *maker;  // leaves, and rejoins as the newest order
+    orders_.erase(maker);
+    if (refill.quantity > 0) rest(refill, refill.quantity);
+  }
+  std::vector<Entry>::iterator first(Side side) {
+    NewOrder taker;
+    taker.side = opposite(side);
+    taker.type = OrderType::Market;
+    return best(taker);
   }
   static bool reached(const NewOrder& stop, Price trade) {
     return stop.side == Side::Buy ? trade >= stop.stop_price : trade <= stop.stop_price;
@@ -228,6 +335,7 @@ class NaiveBook {
   std::map<OrderId, int> arrival_;
   int arrivals_ = 0;
   std::optional<Price> last_;
+  bool auction_ = false;
 };
 
 void check_same(const Result& a, const Result& b) {
@@ -252,6 +360,7 @@ int main(int argc, char** argv) {
   constexpr int kSteps = 3000;
   std::size_t trades = 0;
   std::size_t triggered = 0;
+  std::size_t auctions = 0;
   for (unsigned seed = first; seed < first + seeds; ++seed) {
     std::mt19937 rng(seed);
     const auto pick = [&](int lo, int hi) {
@@ -261,13 +370,28 @@ int main(int argc, char** argv) {
     NaiveBook model;
     for (int step = 0; step < kSteps; ++step) {
       if (step % 100 == 99) {  // a saved and reloaded book must carry on identically
-        book = OrderBook::load(book.resting_orders(), book.waiting_orders(), book.last_trade());
+        book = OrderBook::load(book.resting_orders(), book.waiting_orders(), book.last_trade(),
+                               book.in_auction());
       }
       // Small ranges, so that ids collide and prices cross often.
       const auto id = static_cast<OrderId>(pick(1, 150));
       const Price price = pick(-8, 8);
       const auto quantity = static_cast<Quantity>(pick(0, 30));
       const int action = pick(0, 9);
+      // Some seeds never hold an auction, some hold them all the time.
+      if (pick(0, 199) < static_cast<int>(seed % 5) * 3) {
+        std::optional<Price> reference;
+        if (pick(0, 1)) reference = pick(-12, 12);
+        if (pick(0, 1)) {
+          CHECK(book.open_auction() == model.open_auction());
+        } else {
+          const AuctionResult r = book.close_auction(reference);
+          const AuctionResult expected = model.close_auction(reference);
+          CHECK(r.price == expected.price);
+          check_same(r.result, expected.result);
+          auctions += r.price.has_value();
+        }
+      }
       if (action < 6) {
         NewOrder order;
         order.id = id;
@@ -301,10 +425,15 @@ int main(int argc, char** argv) {
         CHECK((book.find(e.id) == OrderInfo{e.side, e.price, e.quantity}));
         CHECK(book.owner(e.id) == e.trader);
       }
-      CHECK(!book.best_bid() || !book.best_ask() || *book.best_bid() < *book.best_ask());
+      CHECK(book.in_auction() == model.in_auction());
+      if (book.in_auction()) {
+        CHECK(book.auction_price() == model.auction_price({}));
+      } else {
+        CHECK(!book.best_bid() || !book.best_ask() || *book.best_bid() < *book.best_ask());
+      }
     }
   }
-  CHECK(seeds == 0 || (trades > 0 && triggered > 0));
+  CHECK(seeds == 0 || (trades > 0 && triggered > 0 && (seeds < 5 || auctions > 0)));
   std::cout << seeds * static_cast<unsigned>(kSteps) << " random operations matched the model, "
-            << trades << " trades, " << triggered << " stops triggered\n";
+            << trades << " trades, " << triggered << " stops triggered, " << auctions << " auctions\n";
 }

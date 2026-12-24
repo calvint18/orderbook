@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "orderbook/id_map.hpp"
+#include "orderbook/ladder.hpp"
 #include "orderbook/pool.hpp"
 
 namespace orderbook {
@@ -49,6 +50,9 @@ enum class Status : std::uint8_t {
   Unfillable,    // FOK without enough liquidity
   InvalidDisplay, // too small, or on an order type that never rests
   NotModifiable, // waiting stop orders can only be cancelled
+  NotInAuction,  // PostOnly and FOK have no meaning while an auction collects orders
+  AuctionOpen,
+  NoAuction,
 };
 
 // An iceberg may be at most this many times its display size, which bounds the
@@ -101,6 +105,23 @@ struct Result {
   bool ok() const { return status == Status::Accepted; }
 };
 
+// Where an auction would trade: at `price`, `volume` shares, with this many more
+// shares willing to buy than to sell (negative if there are more to sell).
+struct AuctionPrice {
+  Price price;
+  TotalQuantity volume;
+  std::int64_t imbalance;
+  bool operator==(const AuctionPrice&) const = default;
+};
+
+struct AuctionResult {
+  std::optional<AuctionPrice> price;  // none if nothing traded
+  // Trades at that price, with the buy order as `maker` and the sell order as
+  // `taker`, followed by those of stops it set off. `cancelled` lists unfilled
+  // market and IOC orders, and any that those stops' self-trades removed.
+  Result result;
+};
+
 struct LevelInfo {
   Price price;
   TotalQuantity quantity;  // displayed only
@@ -151,6 +172,21 @@ class OrderBook {
   // order stays post-only: if the change would match, it is left as it was.
   Result modify(OrderId id, Price price, Quantity quantity);
 
+  // An auction collects orders without matching them, then trades as much as it
+  // can at a single price. Meanwhile limit orders rest even if they cross, and
+  // market and IOC orders wait too, but only for the auction. Market orders come
+  // first and the rest follow in price-time priority. Self-trades are allowed.
+  Status open_auction();
+  bool in_auction() const { return auction_; }
+
+  // The price that trades the most shares. Among those, the one that leaves the
+  // smallest imbalance, and then the one closest to `reference`, which is the
+  // last trade by default. Without either it is the lowest such price.
+  std::optional<AuctionPrice> auction_price(std::optional<Price> reference = {}) const;
+
+  // Trades at that price and returns to continuous matching.
+  AuctionResult close_auction(std::optional<Price> reference = {});
+
   std::optional<Price> best_bid() const;
   std::optional<Price> best_ask() const;
   std::optional<OrderInfo> find(OrderId id) const;  // resting orders only
@@ -169,7 +205,7 @@ class OrderBook {
   std::vector<NewOrder> waiting_orders() const;
   // Throws std::invalid_argument if the orders cannot form a book.
   static OrderBook load(std::span<const SavedOrder> resting, std::span<const NewOrder> waiting,
-                        std::optional<Price> last_trade);
+                        std::optional<Price> last_trade, bool in_auction = false);
 
   // Aggregated levels, best price first.
   std::vector<LevelInfo> depth(Side side, std::size_t max_levels = SIZE_MAX) const;
@@ -201,6 +237,7 @@ class OrderBook {
     TraderId trader;
     Side side;
     bool post_only;
+    bool auction_only;
     SelfTrade self_trade;
   };
 
@@ -218,17 +255,8 @@ class OrderBook {
     }
   };
 
-  struct LevelRef {
-    Price price;
-    Slot level;
-  };
-  // Sorted from worst to best price. Most activity is near the best price, so
-  // inserting and erasing there moves little or nothing.
-  using Ladder = std::vector<LevelRef>;
-
   Ladder& ladder(Side side) { return side == Side::Buy ? bids_ : asks_; }
   const Ladder& ladder(Side side) const { return side == Side::Buy ? bids_ : asks_; }
-  static Ladder::iterator locate(Ladder& levels, Side side, Price price);
 
   // Waiting stops, nearest trigger first and then oldest first.
   struct StopKey {
@@ -248,6 +276,10 @@ class OrderBook {
   bool stop_reached(const NewOrder& order) const;
   void wait(const NewOrder& order);
   void collect_stops(std::size_t first_trade);
+  void clear_results();
+  void run_stops();  // those in running_, and any that they set off
+  // Trades the first order of a level, which may leave the level empty.
+  void fill(Slot slot, Quantity traded);
   Result submit(const NewOrder& order);   // execute, then run any stops set off
   Result execute(const NewOrder& order);  // this order alone
   // Returns the unfilled quantity; sets `stopped` if self-trade prevention
@@ -255,6 +287,7 @@ class OrderBook {
   Quantity match(const NewOrder& order, bool& stopped);
   bool can_fill(const NewOrder& order) const;
   bool would_cross(Side side, Price price) const;
+  static OrderType type_of(const Order& order);
   void rest(const NewOrder& order, Quantity quantity);
   // Joins the queue of its level ahead of `next`, or at the back for kNone.
   void insert_before(Slot slot, Slot next);
@@ -262,8 +295,8 @@ class OrderBook {
   void unlink(Slot slot);     // detaches and frees the order
   void remove(Slot slot);
 
-  Ladder bids_;
-  Ladder asks_;
+  Ladder bids_{true};  // the values are indexes into levels_
+  Ladder asks_{false};
   std::vector<Level> levels_;
   std::vector<Slot> free_levels_;
   Pool<Order> pool_;
@@ -280,6 +313,7 @@ class OrderBook {
   std::unordered_map<OrderId, std::pair<Side, StopKey>> stop_index_;
   std::uint64_t next_sequence_ = 0;
   std::optional<Price> last_trade_;
+  bool auction_ = false;
 };
 
 }  // namespace orderbook

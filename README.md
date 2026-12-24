@@ -10,6 +10,7 @@ price-time priority and no dependencies.
   position; any other change loses it
 - **Self-trade prevention:** cancel the resting or the incoming order when both
   belong to the same trader
+- **Auctions:** collect orders, then trade as many shares as possible at one price
 - **Prices** are integer ticks
 
 ## Build and test
@@ -45,18 +46,24 @@ echo "ann 1 $(openssl rand -hex 16)" > accounts && chmod 600 accounts
 nc 127.0.0.1 9000        # then: login ann <token>
 ```
 
-A client logs in first, then sends the same commands, one per line. It can only
-cancel, modify or list (`orders <symbol>`) its own orders. Lines starting with
-`* ` tell it about its other orders: `fill`, `triggered` and `cancelled`.
+A client logs in within 5 seconds, then sends the same commands, one per line.
+It can only cancel, modify or list (`orders <symbol>`) its own orders. Lines
+starting with `* ` are its fills and other events, numbered from 1. After a
+break, `events <number>` lists those after that number; the last 10,000 are
+kept. Only accounts marked `operator` in the accounts file can run auctions.
 
 Commands that arrive together share one disk sync, and no reply is sent before
-that sync. Every 100,000 commands (`--snapshot-every`) the server writes a
-snapshot and clears the journal, which takes about 0.4 s for a million resting
-orders. The server does nothing else meanwhile.
+that sync. Every 100,000 commands (`--snapshot-every`) a child process writes a
+snapshot, and the older journal is then deleted. With a million resting orders
+that takes about 0.5 s, and the server itself pauses for about 4 ms at the start
+and up to 14 ms at the end.
+
+`server_bench <port> <name> <token>` times the full round trip. On a shared
+cloud machine an order took 30 us (median) without a journal and 155 us with
+one, most of it waiting for the disk.
 
 Limits: it listens on localhost only, because the connection is not encrypted.
-Messages about fills are not stored, so a client that was away should check
-`orders`. Order ids are shared by all traders of a symbol.
+Order ids are shared by all traders of a symbol.
 
 ## Replay Nasdaq data
 
@@ -67,7 +74,8 @@ prints the top five levels for the symbols you name:
 gunzip -c 01302020.NASDAQ_ITCH50.gz | ./build/itch_replay - AAPL MSFT
 ```
 
-Sample days are at <https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/>.
+`itch_filter - small.itch AAPL MSFT` saves a few stocks to a much smaller file that
+all these tools can read. Sample days are at <https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/>.
 
 ## Checked against real trades
 
@@ -89,26 +97,57 @@ What this does and does not show:
   worst price it paid. Its real limit is known only for the roughly 50,000 that
   left a remainder on the book. So the check covers which orders fill, in what
   sequence and for how much, but mostly not when an order should stop.
-- Only 9:31 to 15:59 is covered. Halts and reopening auctions are left out, and
-  so are fills reported at another price (93,163 and 415,196).
+- Only 9:31 to 15:59 is covered. Trading halts are left out, and so are fills reported at another price (93,163 and 415,196).
 - Hidden orders are not in the feed's book. Stops, icebergs, FOK and self-trade
   prevention are covered only by the random tests.
 
+### Auctions
+
+`itch_auction` holds each of the day's auctions again and compares the fills of
+the orders that were visible on the book.
+
+| Same fills for every visible order | 30 Dec 2019 | 9 Dec 2025 |
+|---|---|---|
+| Opening | 3,086 of 3,086 | 4,420 of 4,420 |
+| Closing | 2,530 of 2,537 | 4,189 of 4,197 |
+| After a halt | 23 of 24 | 78 of 85 |
+
+The 23 that differ are not explained. Visible orders traded in 3,615 of the
+14,349 auctions; the others can only show that no visible order should have. The
+feed does not show orders sent only for an auction, so their total is taken from
+the result. That makes this a check of who trades and how much, and not of
+finding the price from scratch.
+
+## Try a strategy on a real day
+
+`itch_backtest <file> <latency in us> <symbol...>` runs a simple market maker:
+it keeps 100 shares at the best bid and the best ask. It fills only when its
+place in the real queue comes up. The common shortcut, filling on any trade at
+its price, is shown next to it.
+
+On ten large stocks and both days, with 100 us of latency, it lost money in all
+20 cases, before fees and rebates. It earned about half the spread on each fill
+and then lost more than that as the price moved against it within a second. The
+shortcut counted 1.6 to 3.4 times as many shares. The simulated orders do not
+affect the market, which a real strategy's would.
+
 ## Design
 
-Each side is a vector of price levels sorted so that the best price is at the
-back. Orders at a level form a FIFO linked list by index into a pooled vector,
-and an open-addressing hash map finds an order by id.
+Each side is a sorted array of price levels, cut into blocks of up to 64, with
+the best price at the end. Orders at a level form a FIFO linked list by index
+into a pooled vector, and an open-addressing hash map finds an order by id.
 
 | Operation | Cost (L = price levels on that side) |
 |---|---|
 | Best bid / ask | O(1) |
 | Add | O(log L), plus O(1) amortized per fill |
 | Cancel | O(1) average |
-| Creating or emptying a level | O(levels with a better price) |
+| Creating or emptying a level | moves up to 64 entries, rarely also O(L / 64) |
 
-The last row is a trade-off: it is close to free near the best price, where
-most activity is, but slow for a book with a huge number of levels.
+The blocks came from profiling real order flow. AAPL has about 2,000 levels a
+side, and one new level in ten appears hundreds of places from the best price,
+where a single array had to move everything in between. Blocks cut the
+instructions by 21% and first-level cache misses by 58%.
 
 ### Stop orders
 
@@ -140,8 +179,12 @@ order flow slower.
 - `fuzz_*`: random operations compared with a naive model after every step
 - `itch`: publishes a feed from the matching engine and checks that the replayed
   books match it after every event
+- `ladder`, `id_map`: the two containers against the standard library
+- `market`: the auction check and the strategy test on small made-up feeds
 - `journal`: recovery after a cut at every byte, corruption, and equivalence of
   the restored exchange
+- `power`: simulated power cuts at every step that touches the disk, losing
+  whatever had not been synced (needs Python 3 and strace)
 - `server`: client behaviour, and killing the server mid-stream without losing
   any acknowledged order (needs Python 3)
 - `cli`: a scripted session against expected output

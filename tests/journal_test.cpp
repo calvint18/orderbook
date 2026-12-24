@@ -47,6 +47,7 @@ std::string random_command(std::mt19937& rng) {
   const std::string where = std::string(pick(0, 1) ? " ABC " : " XYZ ") + std::to_string(pick(1, 200));
   const std::string side = pick(0, 1) ? " buy " : " sell ";
   const auto number = [&](int lo, int hi) { return std::to_string(pick(lo, hi)); };
+  if (pick(0, 19) == 0) return pick(0, 1) ? "auction ABC" : "uncross ABC";
   switch (pick(0, 6)) {
     case 0: return "cancel" + where;
     case 1: return "modify" + where + ' ' + number(90, 110) + ' ' + number(1, 50);
@@ -85,7 +86,7 @@ void restored_exchange_is_equivalent() {
 }
 
 void survives_a_cut_at_any_byte() {
-  const std::vector<std::string> records{"first", "second record", "", "fourth"};
+  const std::vector<std::string> records{"first", "second record", "3", "fourth"};
   std::vector<std::size_t> ends{0};
   overwrite("");
   {
@@ -142,6 +143,12 @@ void copy_over(const std::string& from, const std::string& to) {
   fs::copy_file(from, to, fs::copy_options::overwrite_existing);
 }
 
+void check_events(Exchange& a, Exchange& b) {
+  for (const char* line : {"events 0 trader=1", "events 40 trader=2", "events 0 trader=3"}) {
+    CHECK(a.execute(*parse_command(line)) == b.execute(*parse_command(line)));
+  }
+}
+
 void snapshots_restore_everything() {
   const std::string snapshot = kPath + ".snapshot";
   fs::remove(kPath);
@@ -154,35 +161,40 @@ void snapshots_restore_everything() {
       store.log(line);
       CHECK(store.exchange().execute(command) == original.execute(command));
       store.sync();
+      if (i % 40 == 0) check_events(store.exchange(), original);
     }
   };
   for (int restart = 0; restart < 30; ++restart) {
     Store store(kPath, 70);
-    CHECK(store.replayed() < 70);
+    CHECK(store.replayed() < 101);
     run(store, 101);
   }
 
-  // A crash after the snapshot is renewed but before the journal is cleared.
-  const std::string old_journal = kPath + ".old";
+  // Commands logged while a snapshot is being written belong to the next one.
+  const std::string old_journal = kPath + ".saved";
   {
     Store store(kPath, 1'000'000);
     run(store, 50);
-    copy_over(kPath, old_journal);
-    store.snapshot();
+    store.start_snapshot();
+    CHECK(store.snapshot_running());
+    copy_over(kPath + ".old", old_journal);
+    run(store, 20);
+    store.finish_snapshot(true);
+    CHECK(!store.snapshot_running() && !fs::exists(kPath + ".old"));
   }
-  CHECK(fs::file_size(kPath) == 0);
-  copy_over(old_journal, kPath);
+  // A crash after the snapshot is installed but before old records are deleted.
+  copy_over(old_journal, kPath + ".old");
   {
     Store store(kPath, 1'000'000);
-    CHECK(store.replayed() == 0);
+    CHECK(store.replayed() == 20 && !fs::exists(kPath + ".old"));
     run(store, 50);
   }
   {
     Store store(kPath, 1'000'000);
     CHECK(store.replayed() == 50);
     run(store, 50);
-  }
-
+    store.start_snapshot();
+  }  // the destructor finishes the snapshot
   const auto fails = [] {
     try {
       Store store(kPath, 70);
@@ -191,6 +203,15 @@ void snapshots_restore_everything() {
       return true;
     }
   };
+  copy_over(snapshot, old_journal);
+  fs::remove(snapshot);
+  CHECK(fails());  // lost before anything else was logged
+  copy_over(old_journal, snapshot);
+  {
+    Store store(kPath, 1'000'000);
+    CHECK(store.replayed() == 0);
+  }
+
   // A damaged or missing snapshot must never pass for an empty exchange.
   copy_over(snapshot, old_journal);
   // Changing one digit leaves a readable file with a wrong number in it.
@@ -213,10 +234,10 @@ void snapshots_restore_everything() {
 
 void traders_see_only_their_own() {
   Exchange exchange;
-  std::vector<Notice> notices;
+  std::vector<Event> events;
   const auto send = [&](const std::string& line) {
-    notices.clear();
-    return exchange.execute(*parse_command(line), notices);
+    events.clear();
+    return exchange.execute(*parse_command(line), events);
   };
   send("limit A 1 sell 100 5 trader=1");
   send("stop A 2 buy 100 1 trader=2");
@@ -225,18 +246,34 @@ void traders_see_only_their_own() {
   CHECK(send("cancel A 2 trader=1") == "rejected: no such order\n");
   CHECK(send("modify A 1 100 1 trader=2") == "rejected: no such order\n");
 
-  CHECK(send("market A 4 buy 5 trader=3") == "trade 5 @ 100\nok filled=5 resting=0\n");
+  CHECK(send("market A 4 buy 5 trader=3") == "ok filled=5 resting=0\n");
   std::string all;
-  for (const Notice& n : notices) all += std::to_string(n.trader) + ' ' + n.text;
+  for (const Event& n : events) all += std::to_string(n.trader) + ' ' + n.text;
   CHECK(all ==
-        "2 * triggered A 2\n1 * fill A 1 5 @ 100\n1 * fill A 3 1 @ 101\n2 * fill A 2 1 @ 101\n");
+        "2 * 1 triggered A 2\n1 * 1 fill A 1 5 @ 100\n3 * 1 fill A 4 5 @ 100\n"
+        "1 * 2 fill A 3 1 @ 101\n2 * 2 fill A 2 1 @ 101\n");
+  CHECK(send("events 0 trader=1") == "* 1 fill A 1 5 @ 100\n* 2 fill A 3 1 @ 101\nok\n");
+  CHECK(send("events 1 trader=1") == "* 2 fill A 3 1 @ 101\nok\n");
+  CHECK(send("events 2 trader=1") == "ok\n" && send("events 0 trader=9") == "ok\n");
 
   CHECK(send("orders A trader=1") == "order 3 sell 101 4\nok\n");
   CHECK(send("orders A trader=2") == "ok\n");
   CHECK(send("limit A 5 buy 101 4 trader=1") == "ok filled=0 resting=4\n");
-  CHECK(notices.size() == 1 && notices[0].text == "* cancelled A 3 (self-trade)\n");
+  CHECK(events.size() == 1 && events[0].text == "* 3 cancelled A 3 (self-trade)\n");
   CHECK(send("modify A 5 101 3 trader=1") == "ok filled=0 resting=3\n");
   CHECK(send("cancel A 5 trader=1") == "ok cancelled\n");
+}
+
+void old_events_are_dropped() {
+  Exchange exchange;
+  const auto send = [&](const std::string& line) { return exchange.execute(*parse_command(line)); };
+  for (std::size_t i = 0; i < kEventsKept + 5; ++i) {
+    send("limit A 1 sell 100 1 trader=1");
+    send("market A 2 buy 1");
+  }
+  CHECK(exchange.last_event(1) == kEventsKept + 5);
+  CHECK(send("events 4 trader=1") == "rejected: events before 6 are no longer kept\n");
+  CHECK(send("events 5 trader=1").starts_with("* 6 fill A 1 1 @ 100\n"));
 }
 
 void parser_rejects_bad_commands() {
@@ -245,7 +282,7 @@ void parser_rejects_bad_commands() {
         "limit A 1 buy 100 -5", "limit A 1 buy 100 5x", "limit A 1 buy 1e3 5", "limit A/B 1 buy 1 1",
         "limit TOOLONGNAME 1 buy 1 1", "limit A 1 buy 1 1 color=red", "limit A 1 buy 1 1 self=",
         "limit A 1 buy 1 4294967296", "market A 1 buy", "stop A 1 buy 5", "cancel A", "cancel A 1 2",
-        "modify A 1 5", "book", "book A B", "cancel A 1 self=resting", "orders A display=1", "LIMIT A 1 buy 1 1"}) {
+        "modify A 1 5", "book", "book A B", "events", "events x", "events 1 self=resting", "cancel A 1 self=resting", "orders A display=1", "LIMIT A 1 buy 1 1"}) {
     CHECK(!parse_command(line));
   }
   const auto c = parse_command("  stoplimit A.B 7 sell -5 -6 9 trader=3 self=incoming display=2\r");
@@ -263,6 +300,7 @@ int main() {
   refuses_misuse();
   snapshots_restore_everything();
   traders_see_only_their_own();
+  old_events_are_dropped();
   parser_rejects_bad_commands();
   fs::remove_all(kDir);
   std::cout << "journal tests passed\n";

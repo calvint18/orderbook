@@ -20,7 +20,8 @@ if(ORDERBOOK_SANITIZE)
 endif()
 
 add_library(orderbook
-  src/exchange.cpp src/itch.cpp src/itch_match.cpp src/journal.cpp src/order_book.cpp)
+  src/backtest.cpp src/exchange.cpp src/itch.cpp src/itch_auction.cpp src/itch_match.cpp src/journal.cpp
+  src/order_book.cpp)
 target_include_directories(orderbook PUBLIC include)
 
 add_executable(orderbook_cli src/main.cpp)
@@ -32,6 +33,15 @@ target_link_libraries(itch_replay PRIVATE orderbook)
 add_executable(itch_match src/itch_match_main.cpp)
 target_link_libraries(itch_match PRIVATE orderbook)
 
+add_executable(itch_auction src/itch_auction_main.cpp)
+target_link_libraries(itch_auction PRIVATE orderbook)
+
+add_executable(itch_backtest src/backtest_main.cpp)
+target_link_libraries(itch_backtest PRIVATE orderbook)
+
+add_executable(itch_filter src/itch_filter_main.cpp)
+target_link_libraries(itch_filter PRIVATE orderbook)
+
 add_executable(orderbook_server src/server.cpp)
 target_link_libraries(orderbook_server PRIVATE orderbook)
 
@@ -40,6 +50,8 @@ target_link_libraries(flow_bench PRIVATE orderbook)
 
 add_executable(orderbook_bench bench/bench.cpp)
 target_link_libraries(orderbook_bench PRIVATE orderbook)
+
+add_executable(server_bench bench/server_bench.cpp)
 
 enable_testing()
 add_executable(unit_tests tests/unit_tests.cpp)
@@ -50,9 +62,17 @@ add_executable(id_map_test tests/id_map_test.cpp)
 target_link_libraries(id_map_test PRIVATE orderbook)
 add_test(NAME id_map COMMAND id_map_test)
 
+add_executable(ladder_test tests/ladder_test.cpp)
+target_link_libraries(ladder_test PRIVATE orderbook)
+add_test(NAME ladder COMMAND ladder_test)
+
 add_executable(itch_test tests/itch_test.cpp)
 target_link_libraries(itch_test PRIVATE orderbook)
 add_test(NAME itch COMMAND itch_test)
+
+add_executable(market_test tests/market_test.cpp)
+target_link_libraries(market_test PRIVATE orderbook)
+add_test(NAME market COMMAND market_test)
 
 add_executable(journal_test tests/journal_test.cpp)
 target_link_libraries(journal_test PRIVATE orderbook)
@@ -70,6 +90,9 @@ find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
   add_test(NAME server COMMAND Python3::Interpreter
     ${CMAKE_SOURCE_DIR}/tests/server_test.py $<TARGET_FILE:orderbook_server>)
+  add_test(NAME power COMMAND Python3::Interpreter
+    ${CMAKE_SOURCE_DIR}/tests/power_test.py $<TARGET_FILE:orderbook_cli>)
+  set_tests_properties(power PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 add_test(NAME cli COMMAND ${CMAKE_COMMAND}

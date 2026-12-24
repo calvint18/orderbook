@@ -346,7 +346,58 @@ static void restored_orders_queue_by_id() {
       {1, 10, 100, 1}, {2, 10, 100, 1}, {3, 10, 100, 1}, {5, 10, 100, 1}, {9, 10, 100, 1}}));
 }
 
-static void moved_from_book_is_usable() {
+static void auction_trades_at_one_price() {
+  OrderBook book;
+  book.add(1, Side::Buy, OrderType::Limit, 100, 5);
+  CHECK(book.close_auction().result.status == Status::NoAuction);
+  CHECK(book.open_auction() == Status::Accepted);
+  CHECK(book.open_auction() == Status::AuctionOpen);
+  CHECK(book.add(2, Side::Sell, OrderType::Limit, 98, 8).resting == 8);  // no match yet
+  CHECK(book.add(3, Side::Buy, OrderType::Limit, 102, 4).resting == 4);
+  CHECK(book.add(4, Side::Sell, OrderType::Market, 0, 3).resting == 3);
+  CHECK(book.add(5, Side::Buy, OrderType::IOC, 99, 6).resting == 6);
+  CHECK(book.add(6, Side::Buy, OrderType::FOK, 99, 1).status == Status::NotInAuction);
+  CHECK(book.add(7, Side::Buy, OrderType::PostOnly, 90, 1).status == Status::NotInAuction);
+  // At 99 or 98 buyers want 15 and sellers offer 11. At 100 only 9 would trade.
+  CHECK((book.auction_price(100) == AuctionPrice{99, 11, 4}));
+  CHECK((book.auction_price(50) == AuctionPrice{98, 11, 4}));
+  const AuctionResult r = book.close_auction(100);
+  CHECK((std::vector<Trade>(r.result.trades.begin(), r.result.trades.end()) ==
+         std::vector<Trade>{{3, 4, 99, 3}, {3, 2, 99, 1}, {1, 2, 99, 5}, {5, 2, 99, 2}}));
+  CHECK(r.result.cancelled.size() == 1 && r.result.cancelled[0].id == 5);
+  CHECK(book.size() == 0 && book.last_trade() == 99 && !book.in_auction());
+}
+
+void auction_without_limit_prices_needs_a_reference() {
+  OrderBook book;
+  for (const bool with_reference : {false, true}) {
+    book.open_auction();
+    book.add(1, Side::Buy, OrderType::Market, 0, 5);
+    book.add(2, Side::Sell, OrderType::Market, 0, 3);
+    const auto r = with_reference ? book.close_auction(70) : book.close_auction();
+    CHECK(r.price.has_value() == with_reference);
+    CHECK(r.result.trades.size() == (with_reference ? 1u : 0u) && book.size() == 0);
+  }
+}
+
+void auction_sets_off_stops() {
+  OrderBook book;
+  book.add(9, Side::Sell, OrderType::Limit, 105, 5);
+  NewOrder stop;
+  stop.id = 1;
+  stop.type = OrderType::Stop;
+  stop.stop_price = 100;
+  stop.quantity = 2;
+  book.add(stop);
+  book.open_auction();
+  book.add(2, Side::Buy, OrderType::Limit, 100, 4);
+  book.add(3, Side::Sell, OrderType::Limit, 100, 4);
+  const AuctionResult r = book.close_auction();
+  CHECK(r.result.triggered.size() == 1 && r.result.trades.size() == 2);
+  CHECK((r.result.trades[1] == Trade{9, 1, 105, 2}));  // after the auction, at the best price
+}
+
+void moved_from_book_is_usable() {
   OrderBook b;
   for (OrderId id = 1; id <= 100; ++id) b.add(id, Buy, Limit, 100, 1);
   const OrderBook target = std::move(b);
@@ -408,8 +459,11 @@ int main() {
   iceberg_display_limits();
   copies_are_independent();
   restored_orders_queue_by_id();
+  auction_trades_at_one_price();
+  auction_without_limit_prices_needs_a_reference();
+  auction_sets_off_stops();
   moved_from_book_is_usable();
   levels_stay_sorted();
   extreme_values();
-  std::cout << "28 unit tests passed\n";
+  std::cout << "31 unit tests passed\n";
 }
