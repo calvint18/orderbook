@@ -5,6 +5,7 @@
 
 #include "check.hpp"
 #include "orderbook/itch.hpp"
+#include "orderbook/itch_match.hpp"
 
 using namespace orderbook;
 
@@ -109,6 +110,48 @@ void checks_executions_against_priority() {
   CHECK(r.stats().symbols_quoted_at_close == 2 && r.stats().symbols_crossed_at_close == 1);
 }
 
+Message state(std::uint16_t locate, char code) {
+  return Message('H', locate).text("SYMBOL  ").text(std::string(1, code)).text("     ");
+}
+
+void engine_is_compared_with_the_feed() {
+  ItchMatchCheck c;
+  int minute = 0;
+  const auto send = [&](const Message& m) { c.message(at(m, 10, minute).bytes); };
+  const auto next = [&] { ++minute; };  // a new timestamp means a new incoming order
+  send(state(1, 'T'));
+  send(add(1, 1, Side::Sell, 5, 100));
+  send(add(1, 2, Side::Sell, 5, 100));
+  send(add(1, 3, Side::Sell, 5, 101));
+  next();  // one order takes both prices
+  send(executed(1, 1, 5));
+  send(executed(1, 2, 5));
+  send(executed(1, 3, 1));
+  next();  // takes the rest, and what is left of it joins the book
+  send(executed(1, 3, 4));
+  send(add(1, 4, Side::Buy, 7, 101));
+  next();  // the same, but displayed at a worse price
+  send(executed(1, 4, 7));
+  send(add(1, 5, Side::Sell, 2, 102));
+  next();
+  CHECK(c.stats().incoming == 3 && c.stats().matched == 3);
+  CHECK(c.stats().several_prices == 1 && c.stats().with_remainder == 1 && c.stats().repriced == 1);
+
+  // Fills that price-time priority does not allow must be noticed.
+  send(add(1, 6, Side::Sell, 5, 102));
+  next();
+  send(executed(1, 6, 1));  // order 5 was first
+  next();
+  send(add(1, 7, Side::Buy, 1, 1));
+  CHECK(c.stats().incoming == 4 && c.stats().matched == 3);
+  send(add(1, 8, Side::Buy, 1, 102));  // should have traded
+  CHECK(c.stats().resting_traded == 1);
+
+  send(state(1, 'H'));
+  send(add(1, 9, Side::Buy, 1, 103));  // crossing is normal in a halt
+  CHECK(c.stats().halted == 1 && c.stats().resting_traded == 1);
+}
+
 void bad_input_is_counted() {
   ItchReplay r;
   Message cut = add(1, 1, Side::Buy, 5, 100);
@@ -197,6 +240,7 @@ int main(int argc, char** argv) {
   each_message_type();
   crossed_quotes_do_not_match();
   checks_executions_against_priority();
+  engine_is_compared_with_the_feed();
   bad_input_is_counted();
   replay_matches_exchange(argc > 1 ? argv[1] : nullptr);
 }

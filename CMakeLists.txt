@@ -20,7 +20,7 @@ if(ORDERBOOK_SANITIZE)
 endif()
 
 add_library(orderbook
-  src/exchange.cpp src/itch.cpp src/journal.cpp src/order_book.cpp)
+  src/exchange.cpp src/itch.cpp src/itch_match.cpp src/journal.cpp src/order_book.cpp)
 target_include_directories(orderbook PUBLIC include)
 
 add_executable(orderbook_cli src/main.cpp)
@@ -28,6 +28,9 @@ target_link_libraries(orderbook_cli PRIVATE orderbook)
 
 add_executable(itch_replay src/itch_main.cpp)
 target_link_libraries(itch_replay PRIVATE orderbook)
+
+add_executable(itch_match src/itch_match_main.cpp)
+target_link_libraries(itch_match PRIVATE orderbook)
 
 add_executable(orderbook_server src/server.cpp)
 target_link_libraries(orderbook_server PRIVATE orderbook)

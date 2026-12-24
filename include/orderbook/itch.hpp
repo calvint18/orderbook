@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <istream>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -9,6 +11,37 @@
 #include "orderbook/order_book.hpp"
 
 namespace orderbook {
+
+// The fields of an ITCH 5.0 message that matter to an order book.
+struct ItchEvent {
+  // R directory, H trading state, A or F add, E executed, C executed at another
+  // price, X partial cancel, D delete, U replace; 0 for every other message.
+  char type = 0;
+  std::uint16_t locate = 0;
+  std::uint64_t time = 0;  // nanoseconds since midnight
+  OrderId id = 0;
+  OrderId new_id = 0;  // U only
+  Side side = Side::Buy;
+  Quantity shares = 0;
+  Price price = 0;
+  char state = 0;      // H only
+  std::string symbol;  // R only
+
+  // Continuous trading without the opening and closing auctions: 9:31 to 15:59.
+  bool regular_hours() const;
+};
+
+// Returns nothing if the message is too short or has an impossible value.
+std::optional<ItchEvent> decode_itch(std::span<const unsigned char> bytes);
+
+// Reads messages that each follow a two-byte big-endian length, the format of
+// Nasdaq's daily files. A zero length ends the session. Returns false if the
+// input ends partway through a message.
+bool read_itch(std::istream& in,
+               const std::function<void(std::span<const unsigned char>)>& message);
+
+// Takes executed or cancelled shares off a resting order.
+Status reduce_order(OrderBook& book, OrderId id, Quantity shares);
 
 // Rebuilds one book per stock from a Nasdaq TotalView-ITCH 5.0 feed. The feed
 // reports what the exchange already matched, so nothing is matched here.
@@ -39,8 +72,7 @@ class ItchReplay {
   // Handles one message, without its length prefix.
   void message(std::span<const unsigned char> bytes);
 
-  // Reads messages that each follow a two-byte big-endian length, the format
-  // of Nasdaq's daily files. A zero length ends the session.
+  void apply(const ItchEvent& event);
   void read(std::istream& in);
 
   const Stats& stats() const { return stats_; }
@@ -49,9 +81,7 @@ class ItchReplay {
 
  private:
   Stock& stock(std::uint16_t locate);
-  void add(OrderBook& book, OrderId id, Side side, Quantity shares, Price price);
-  void reduce(OrderBook& book, OrderId id, Quantity shares);
-
+  void count(Status status);
   void check_execution(const OrderBook& book, OrderId id);
   void check_quotes();
 
