@@ -92,10 +92,11 @@ the end of the queue.
 
 ### Memory
 
-Call `reserve()` with the expected number of resting orders. Without it, a book
-that is filling up copies its tables as they grow, which makes adding an order
-much slower on average and causes occasional long pauses. `orderbook_bench`
-reports both cases (`add` and `growing`).
+A book grows as needed. Orders are stored in fixed chunks and never copied, but
+the id table doubles, and that insert pauses: about 11 ms on the way to a
+million orders. `reserve()` avoids it. Reserving far more than a book needs is
+not free either: it spreads live entries over more memory, which made real
+order flow slower.
 
 ## Tests
 

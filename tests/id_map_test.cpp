@@ -13,11 +13,11 @@ int main() {
   empty.reserve(1000);
   CHECK(empty.size() == 0 && empty.find(0) == IdMap::kNone);
 
-  // Copies and moves at every stage of growth, including halfway through one.
+  // Copies and moves at every stage of growth.
   IdMap growing;
   for (std::uint32_t i = 0; i < 3000; ++i) {
     growing.insert(i * 7, i);
-    if (i % 3 == 0) growing.erase(i / 3 * 7);  // may be in either table
+    if (i % 3 == 0) growing.erase(i / 3 * 7);
     if (i % 37 == 0) {
       const IdMap copy = growing;
       IdMap source = growing;
