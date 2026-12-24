@@ -6,9 +6,11 @@
 #include <optional>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "orderbook/id_map.hpp"
+#include "orderbook/pool.hpp"
 
 namespace orderbook {
 
@@ -179,6 +181,20 @@ class OrderBook {
     SelfTrade self_trade;
   };
 
+  // Head of a list. A moved-from book has an empty pool, so its list must be
+  // empty as well.
+  struct FreeList {
+    Slot head = kNone;
+    FreeList() = default;
+    FreeList(const FreeList&) = default;
+    FreeList& operator=(const FreeList&) = default;
+    FreeList(FreeList&& other) noexcept : head(std::exchange(other.head, kNone)) {}
+    FreeList& operator=(FreeList&& other) noexcept {
+      head = std::exchange(other.head, kNone);
+      return *this;
+    }
+  };
+
   struct LevelRef {
     Price price;
     Slot level;
@@ -226,8 +242,8 @@ class OrderBook {
   Ladder asks_;
   std::vector<Level> levels_;
   std::vector<Slot> free_levels_;
-  std::vector<Order> pool_;
-  std::vector<Slot> free_;
+  Pool<Order> pool_;
+  FreeList free_;  // unused pool_ slots, linked through Order::next
   IdMap index_;
   // From the latest call; reused to avoid allocating.
   std::vector<Trade> trades_;

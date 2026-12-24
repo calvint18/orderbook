@@ -150,6 +150,23 @@ void engine_is_compared_with_the_feed() {
   send(state(1, 'H'));
   send(add(1, 9, Side::Buy, 1, 103));  // crossing is normal in a halt
   CHECK(c.stats().halted == 1 && c.stats().resting_traded == 1);
+
+  // Trading resumes, but the book stays crossed until the auction is reported.
+  const auto before = c.stats().incoming;
+  send(state(1, 'T'));
+  next();
+  send(add(1, 10, Side::Buy, 1, 103));
+  for (OrderId id : {OrderId{9}, OrderId{10}}) send(executed(1, id, 1));
+  CHECK(c.stats().halted == 2 && c.stats().halted_fills > 0);
+  send(erase(1, 8));  // order 8 was the last buy that crossed
+  next();
+  send(add(1, 11, Side::Buy, 1, 50));
+  CHECK(c.stats().resting_traded == 1 && c.stats().halted == 2);
+  next();
+  send(executed(1, 11, 1));
+  next();
+  send(add(1, 12, Side::Buy, 1, 50));
+  CHECK(c.stats().incoming == before + 1 && c.stats().matched == 4);
 }
 
 void bad_input_is_counted() {

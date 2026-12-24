@@ -53,7 +53,8 @@ int main(int argc, char** argv) {
             << s.with_remainder << '\n'
             << "  remainders displayed at a worse price: " << s.repriced << '\n'
             << "resting orders: " << s.resting << ", wrongly traded: " << s.resting_traded << '\n'
-            << "not checked: " << s.late << " late orders, " << s.halted << " orders during halts, " << s.unchecked_fills
+            << "not checked: " << s.late << " late orders, " << s.halted << " orders and "
+            << s.halted_fills << " fills in halts and reopenings, " << s.unchecked_fills
             << " fills at another price\n"
             << "books equal at 15:59: " << s.books_equal << " of " << s.books << '\n';
   if (!complete) std::cerr << "warning: input is truncated\n";

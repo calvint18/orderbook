@@ -243,7 +243,6 @@ std::optional<OrderId> OrderBook::front(Side side) const {
 
 void OrderBook::reserve(std::size_t orders) {
   pool_.reserve(orders);
-  free_.reserve(orders);
   index_.reserve(orders);
 }
 
@@ -355,12 +354,12 @@ void OrderBook::rest(const NewOrder& order, Quantity quantity) {
                     order.trader, order.side, order.type == OrderType::PostOnly,
                     order.self_trade};
   Slot slot;
-  if (free_.empty()) {
+  if (free_.head == kNone) {
     slot = static_cast<Slot>(pool_.size());
     pool_.push_back(entry);
   } else {
-    slot = free_.back();
-    free_.pop_back();
+    slot = free_.head;
+    free_.head = pool_[slot].next;
     pool_[slot] = entry;
   }
   insert_before(slot, kNone);
@@ -392,7 +391,7 @@ void OrderBook::detach(Slot slot) {
 void OrderBook::unlink(Slot slot) {
   detach(slot);
   index_.erase(pool_[slot].id);
-  free_.push_back(slot);
+  pool_[slot].next = std::exchange(free_.head, slot);
 }
 
 void OrderBook::remove(Slot slot) {

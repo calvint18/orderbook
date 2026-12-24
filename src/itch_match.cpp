@@ -20,6 +20,12 @@ NewOrder make_order(OrderId id, Side side, OrderType type, Price price, Quantity
   return order;
 }
 
+bool crossed(const OrderBook& book) {
+  const auto bid = book.best_bid();
+  const auto ask = book.best_ask();
+  return bid && ask && *bid >= *ask;
+}
+
 }  // namespace
 
 void ItchMatchCheck::message(std::span<const unsigned char> bytes) {
@@ -39,6 +45,8 @@ void ItchMatchCheck::message(std::span<const unsigned char> bytes) {
   if (!adds && event.type != 'R' && event.type != 'H' && event.locate < replay_.stocks().size()) {
     resting = replay_.stocks()[event.locate].book.find(event.id);
   }
+
+  if (stock.reopening) stock.reopening = crossed(replay_.stocks()[event.locate].book);
 
   if (!stock.fills.empty()) {
     const bool same_order = event.time == stock.time;
@@ -64,18 +72,21 @@ void ItchMatchCheck::message(std::span<const unsigned char> bytes) {
   switch (event.type) {
     case 'H':
       stock.trading = event.state == 'T';
+      stock.reopening = event.locate < replay_.stocks().size() &&
+                        crossed(replay_.stocks()[event.locate].book);
       break;
     case 'A':
     case 'F':
       rest(stock, event, event.id, event.side);
       break;
     case 'E':
-      if (event.regular_hours() && stock.trading && resting) {
+      if (event.regular_hours() && stock.checked() && resting) {
         stock.time = event.time;
         stock.maker_side = resting->side;
         stock.fills.push_back({event.id, resting->price, event.shares});
         break;
       }
+      stats_.halted_fills += event.regular_hours();
       [[fallthrough]];
     case 'C':
     case 'X':
@@ -107,9 +118,9 @@ void ItchMatchCheck::rest(Stock& stock, const ItchEvent& event, OrderId id, Side
   const NewOrder order = make_order(id, side, OrderType::Limit, event.price, event.shares);
   const bool late = id < stock.highest;
   stock.highest = std::max(stock.highest, id);
-  if (!event.regular_hours() || !stock.trading || late) {
-    stats_.halted += event.regular_hours() && !stock.trading;
-    stats_.late += event.regular_hours() && stock.trading;
+  if (!event.regular_hours() || !stock.checked() || late) {
+    stats_.halted += event.regular_hours() && !stock.checked();
+    stats_.late += event.regular_hours() && stock.checked();
     stock.engine.restore(order);
     record(Input::Kind::Rest, event.locate, id, side, event.price, event.shares);
     return;

@@ -35,6 +35,9 @@ target_link_libraries(itch_match PRIVATE orderbook)
 add_executable(orderbook_server src/server.cpp)
 target_link_libraries(orderbook_server PRIVATE orderbook)
 
+add_executable(flow_bench bench/flow_bench.cpp)
+target_link_libraries(flow_bench PRIVATE orderbook)
+
 add_executable(orderbook_bench bench/bench.cpp)
 target_link_libraries(orderbook_bench PRIVATE orderbook)
 

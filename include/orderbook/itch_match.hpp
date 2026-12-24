@@ -23,7 +23,9 @@ namespace orderbook {
 // checked first and the remainder is added as an order of its own.
 //
 // Only 9:31 to 15:59 is checked, which leaves out the opening and closing
-// auctions, and only while the stock is not halted. Hidden orders do not appear in the book, so their trades are not
+// auctions, and not while a stock is halted. After a halt the feed says that
+// trading resumed slightly before it lists the reopening auction's trades, so
+// checking waits until Nasdaq's own book is no longer crossed. Hidden orders do not appear in the book, so their trades are not
 // part of the comparison. Fills at another price ('C' messages) are applied
 // but not checked.
 class ItchMatchCheck {
@@ -36,7 +38,8 @@ class ItchMatchCheck {
     std::uint64_t several_prices = 0;  // ... and with more than one price
     std::uint64_t with_remainder = 0;  // ... and whose real limit is known
     std::uint64_t repriced = 0;        // remainder displayed at a worse price
-    std::uint64_t halted = 0;          // orders added during a halt: placed directly
+    std::uint64_t halted = 0;          // orders added in a halt or reopening: placed directly
+    std::uint64_t halted_fills = 0;    // fills in a halt or reopening: not checked
     std::uint64_t resting = 0;         // orders that should rest without trading
     std::uint64_t resting_traded = 0;  // ... but traded in the engine
     std::uint64_t late = 0;            // out of number order: placed directly, not checked
@@ -73,6 +76,8 @@ class ItchMatchCheck {
   struct Stock {
     OrderBook engine;
     bool trading = false;
+    bool reopening = false;   // resumed, but the auction is still being reported
+    bool checked() const { return trading && !reopening; }
     OrderId highest = 0;      // highest order number seen
     std::uint64_t time = 0;   // of the fills below
     Side maker_side = Side::Buy;
