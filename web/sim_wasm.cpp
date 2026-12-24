@@ -1,9 +1,10 @@
-// What web/index.html calls. Built into web/engine.js by web/build.sh.
+// What the pages in web/ call. Built into web/engine.js by web/build.sh.
 #include <emscripten.h>
 
 #include <string>
 
 #include "orderbook/market_sim.hpp"
+#include "orderbook/trading_day.hpp"
 
 using namespace orderbook;
 
@@ -36,6 +37,21 @@ EMSCRIPTEN_KEEPALIVE const char* sim_place(MarketSim* sim, int sell, int market,
                               market ? OrderType::Market : OrderType::Limit, price, quantity);
   text = "[" + std::to_string(r.ok()) + "," + std::to_string(r.filled) + "," +
          std::to_string(r.resting) + "]";
+  return text.c_str();
+}
+// Tournament days, which web/tournament.html runs again from the saved decisions.
+EMSCRIPTEN_KEEPALIVE TradingDay* day_new(unsigned seed) { return new TradingDay(seed); }
+EMSCRIPTEN_KEEPALIVE void day_free(TradingDay* day) { delete day; }
+EMSCRIPTEN_KEEPALIVE void day_step(TradingDay* day, int count) { day->step(count); }
+EMSCRIPTEN_KEEPALIVE void day_plan(TradingDay* day, int agent, int target, int urgency, int limit,
+                                   int spread, int size, int delay) {
+  day->set_plan(static_cast<std::size_t>(agent),
+                {target, static_cast<TradingDay::Urgency>(urgency), limit, spread,
+                 static_cast<Quantity>(size)},
+                delay);
+}
+EMSCRIPTEN_KEEPALIVE const char* day_json(TradingDay* day) {
+  text = day->json(true);
   return text.c_str();
 }
 EMSCRIPTEN_KEEPALIVE const char* sim_json(MarketSim* sim) {

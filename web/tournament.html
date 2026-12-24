@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI trading tournament</title>
+<meta name="claude:search" content="Results of a weekly tournament where AI models trade one made-up stock against each other on a real C++ order book. See the ranking with how much could be luck, replay any day in the page, follow each competitor's profit, and read why it made each decision. White and black page with one colour per competitor. Also known as an AI trading arena or market simulation.">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..112,400..800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#000,#f4f4f4);--dim:light-dark(#555,#b5b5b5);--line:light-dark(#e4e4e4,#2a2a2a);
+--c0:light-dark(#257de0,#338ced);--c1:light-dark(#f47230,#e76624);--c2:light-dark(#00b894,#00a888);--c3:light-dark(#f2a600,#d28e05);--c4:light-dark(#ee7fac,#e24d8b);--c5:light-dark(#777,#9a9a9a);--c6:light-dark(#aaa,#666)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Archivo,Helvetica,Arial,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:auto;padding:24px max(16px,3vw) 56px}
+h1{font-size:clamp(32px,4.6vw,48px);line-height:1.05;margin:0 0 10px;font-weight:800;font-stretch:112%;max-width:22ch}
+h2{font-size:24px;line-height:1.15;margin:0 0 10px;font-weight:800;font-stretch:108%}h3{font-size:17px;margin:0 0 4px}
+p{margin:0;max-width:68ch}.dim{color:var(--dim);font-size:14px}
+section{border-top:6px solid var(--ink);padding-top:14px;margin-top:34px}
+button,select{font:600 15px Archivo,Helvetica,Arial,sans-serif;min-height:44px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);padding:0 14px;border-radius:0}
+select{font-size:16px}button{cursor:pointer}button:hover,button[aria-pressed=true]{background:var(--ink);color:var(--bg)}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--c0);outline-offset:2px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.key{display:inline-block;width:14px;height:14px;border-radius:3px;flex:none}
+.rank{display:grid;grid-template-columns:18px minmax(0,1.25fr) minmax(0,2fr) 104px 86px;gap:4px 14px;align-items:center;border-bottom:1px solid var(--line);padding:9px 0}
+.rank span{display:block;font-size:14px;color:var(--dim);line-height:1.35}.num{text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+.range{position:relative;height:26px}.range i{position:absolute;top:11px;height:4px;border-radius:2px;opacity:.55}.range b{position:absolute;top:6px;width:14px;height:14px;margin-left:-7px;border-radius:50%;border:2px solid var(--bg)}.range u{position:absolute;top:0;bottom:0;width:1px;background:var(--dim)}
+.play{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:20px 36px;margin-top:14px}
+svg{display:block;width:100%;touch-action:pan-y}svg text{font:13px Archivo,sans-serif;fill:var(--dim)}svg .end{fill:var(--ink);font-weight:600}
+input[type=range]{width:100%;height:44px;margin:8px 0 0;accent-color:var(--ink)}
+.lv{display:grid;grid-template-columns:minmax(0,1fr) 66px minmax(0,1fr);height:22px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.lv b{text-align:center;font-size:14px;line-height:21px;font-weight:600}.lv div{position:relative;display:flex;padding:3px 0}.lv div:first-child{justify-content:flex-end}.lv s{position:absolute;top:3px;bottom:3px;background:var(--line);border-radius:2px}.lv div:first-child s{right:0}.lv div:last-child s{left:0}.lv i{position:absolute;top:3px;bottom:3px;min-width:4px;border-radius:2px}
+.who{display:grid;grid-template-columns:18px minmax(0,1fr) 84px 84px;gap:4px 10px;align-items:center;border-bottom:1px solid var(--line);padding:7px 0;font-variant-numeric:tabular-nums}
+#feed{list-style:none;padding:0;margin:12px 0 0;display:grid}#feed li{display:grid;grid-template-columns:56px 18px minmax(0,130px) minmax(0,1fr);gap:4px 12px;border-bottom:1px solid var(--line);padding:9px 0;align-items:baseline}#feed .key{align-self:center}#feed .head{grid-column:2/-1;font-weight:700}#feed em{display:block;font-style:normal;font-size:14px;color:var(--dim)}
+.about{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px 36px}.about h2{grid-column:1/-1;margin:0}
+.rel{position:relative}.tip{position:absolute;z-index:3;background:var(--ink);color:var(--bg);font-size:14px;line-height:1.4;padding:7px 10px;pointer-events:none;display:none;white-space:pre-line;font-variant-numeric:tabular-nums}
+@media(max-width:820px){.play,.about{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:560px){.rank{grid-template-columns:18px minmax(0,1fr) 100px}.rank .range{grid-column:2/4;grid-row:2}.rank .best{display:none}#feed li{grid-template-columns:48px 18px minmax(0,1fr)}#feed .txt{grid-column:3}}
+</style></head><body><main>
+<h1 id="title">AI trading tournament</h1>
+<p id="lead">Loading the results.</p>
+<div class="bar" style="margin-top:14px"><label for="week">Tournament</label><select id="week"></select></div>
+
+<section><h2>Ranking</h2><p class="dim" id="how"></p><div id="ranks" style="margin-top:8px"></div></section>
+
+<section><h2>Replay a day</h2><div class="bar" id="days"></div>
+<div class="bar" style="margin-top:10px"><button id="go">Play</button><button data-v="600" aria-pressed="false">1 min/s</button><button data-v="6000" aria-pressed="true">10 min/s</button><button data-v="24000" aria-pressed="false">40 min/s</button><b id="time" style="font-size:22px;margin-left:8px;font-variant-numeric:tabular-nums"></b><span id="check" class="dim" aria-live="polite"></span></div>
+<input type="range" id="seek" min="0" max="234000" step="600" aria-label="Time of day">
+<div class="play"><div><h3>Price</h3><div class="rel"><svg id="price" height="220" role="img" aria-label="Price of the stock during the day, with headlines"></svg></div>
+<h3 style="margin-top:14px">Profit so far</h3><div class="rel"><svg id="profit" height="420" role="img" aria-label="Profit of each competitor during the day"></svg><div class="tip" id="tip"></div></div></div>
+<div><h3>Order book</h3><div id="book"></div><p class="dim" style="margin:6px 0 16px">Grey: everyone’s orders. Colour: a competitor’s, at its real place in line.</p>
+<h3>Positions</h3><div id="who"></div></div></div></section>
+
+<section><h2>What they were thinking</h2><div class="bar" id="filter"></div><ul id="feed"></ul><button id="more" style="margin-top:14px">Show more</button></section>
+
+<section class="about"><h2>How it works</h2><div><h3>Nobody sets the price</h3><p>Each competitor is an AI model that says what position it wants and how. Fast code turns that into orders in the same order book as everyone else’s, and trades make the price.</p></div><div><h3>Modelled on real days</h3><p>The gap between buyers and sellers, trade count, trade size, cancellations and price swings are close to AAPL, AMZN and MSFT on two real Nasdaq days. The company, the news and the money are made up.</p></div><div><h3>You can check it</h3><p>The replay runs the whole day again in your browser, from the saved decisions, through the real C++ engine. At the close it compares every profit with the published one.</p></div></section>
+</main>
+<script src="engine.js"></script>
+<script>
+{
+const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),STEPS=234000;
+const usd=(v,d=0)=>(v<0?'-$':'$')+Math.abs(v).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d}),n0=v=>Math.round(v).toLocaleString('en-US');
+const clock=s=>{const m=570+Math.floor(s/600);return Math.floor(m/60)+':'+String(m%60).padStart(2,'0')},col=i=>`var(--c${i})`;
+let c,week,day,di=0,sim=0,at=0,next=0,playing=false,speed=6000,state,last=0,who=-1,shown=20,hov=null,names=[],curve=[];
+const call=(f,r,...a)=>c.ccall(f,r,a.map(()=>'number'),a),URG=['passive','normal','aggressive'];
+function advance(to){while(at<to){const d=day.decisions[next];if(d&&d.step<=at){call('day_plan',null,sim,d.who,d.target_shares,URG.indexOf(d.urgency),Math.round(d.price_limit*100),d.quote_cents,d.quote_shares,d.delay);next++;continue}
+ const stop=Math.min(to,d?d.step:to,(Math.floor(at/600)+1)*600);call('day_step',null,sim,stop-at);at=stop;if(at%600===0){const j=JSON.parse(call('day_json','string',sim));curve.push([at,...j.agents.map(a=>a.profit)])}}
+ if(at>=STEPS)call('day_step',null,sim,1);state=JSON.parse(call('day_json','string',sim))}
+function restart(){if(sim)call('day_free',null,sim);sim=call('day_new','number',day.seed);at=0;next=0;curve=[[0,...day.final.map(()=>0)]];state=JSON.parse(call('day_json','string',sim));$('check').textContent=''}
+function goto(to){if(to<at)restart();advance(to);if(state.done){curve[curve.length-1]=[STEPS,...state.agents.map(a=>a.profit)];const same=state.trades===day.trades&&day.final.every((f,i)=>Math.abs(f.profit-state.agents[i].profit)<.01);
+ $('check').textContent=same?`Checked: all ${n0(state.trades)} trades and every profit match the published result.`:'This replay does not match the published result. It may come from another version of the engine.'}draw()}
+function draw(){$('time').textContent=clock(at);$('seek').value=at;
+ const mid=Math.round(state.mid),full=Math.max(1200,...state.book.flat().filter(l=>Math.abs(l[0]-mid)<=9).map(l=>l[1])),pc=q=>(q/full*100).toFixed(1)+'%';let h='';
+ for(let p=mid+9;p>=mid-9;p--){const part=s=>{const l=state.book[s].find(x=>x[0]===p);if(!l)return '';return `<s style="width:${pc(Math.min(l[1],full))}"></s>`+state.orders.filter(o=>o[1]===s&&o[2]===p).map(o=>`<i title="${esc(names[o[0]])}: ${o[3]} shares, ${o[4]} ahead" style="${s?'left':'right'}:${pc(o[4])};width:${pc(o[3])};background:${col(o[0])}"></i>`).join('')};h+=`<div class="lv"><div>${part(0)}</div><b>${(p/100).toFixed(2)}</b><div>${part(1)}</div></div>`}
+ $('book').innerHTML=h;
+ $('who').innerHTML='<div class="who dim"><i></i><div></div><div class="num">Shares</div><div class="num">Profit</div></div>'+names.map((n,i)=>`<div class="who"><i class="key" style="background:${col(i)}"></i><div>${esc(n)}</div><div class="num">${n0(state.agents[i].position)}</div><div class="num">${usd(state.agents[i].profit)}</div></div>`).join('');
+ charts()}
+const ticks=(lo,hi,n)=>{const raw=(hi-lo)/n,p=10**Math.floor(Math.log10(raw)),s=[1,2,5,10].map(x=>x*p).find(x=>x>=raw),o=[];for(let v=Math.ceil(lo/s)*s;v<=hi;v+=s)o.push(v);return o};
+function charts(){
+ {const s=$('price'),W=s.clientWidth,H=220,R=58;if(!W)return;const m=day.minutes.filter((_,i)=>i*600<=at),lo=Math.min(...day.minutes.map(b=>b[2]))-3,hi=Math.max(...day.minutes.map(b=>b[1]))+3,x=t=>t/STEPS*(W-R),y=v=>24+(hi-v)/(hi-lo)*(H-46);let g='';
+ for(const v of ticks(lo,hi,4))g+=`<path d="M0 ${y(v)}H${W-R}" stroke="var(--line)"/><text x="${W-R+6}" y="${y(v)+4}">${(v/100).toFixed(2)}</text>`;
+ for(const t of [0,90,210,330].filter(t=>W>500||t!==330))g+=`<text x="${x(t*600)}" y="${H-4}">${clock(t*600)}</text>`;
+ day.news.forEach((n,i)=>{if(n[0]<=at)g+=`<path d="M${x(n[0])} 18V${H-20}" stroke="var(--dim)"/><circle cx="${x(n[0])}" cy="10" r="9" fill="var(--ink)"/><text x="${x(n[0])}" y="14.500" text-anchor="middle" style="fill:var(--bg);font-weight:700">${i+1}</text>`});
+ if(m.length)g+=`<path d="M${m.map((b,i)=>x(Math.min(at,(i+1)*600)).toFixed(1)+' '+y(b[3]).toFixed(1)).join('L')}" fill="none" stroke="var(--ink)" stroke-width="2" stroke-linejoin="round"/>`;s.innerHTML=g}
+ const s=$('profit'),W=s.clientWidth,H=W<520?300:420;s.style.height=H+'px';const R=W<520?64:118;let lo=-300,hi=300;for(const r of curve)for(let i=1;i<=names.length;i++){lo=Math.min(lo,r[i]);hi=Math.max(hi,r[i])}
+ const x=t=>t/STEPS*(W-R),y=v=>10+(hi-v)/(hi-lo)*(H-34);let g='';
+ for(const v of ticks(lo,hi,5))g+=`<path d="M0 ${y(v)}H${W-R}" stroke="${Math.abs(v)<1e-9?'var(--dim)':'var(--line)'}"/><text x="4" y="${y(v)-4}">${usd(v)}</text>`;
+ const ends=names.map((n,i)=>({n,i,y:y(curve[curve.length-1][i+1])})).sort((a,b)=>a.y-b.y);ends.forEach((e,k)=>{e.l=k?Math.max(e.y,ends[k-1].l+15):e.y});const over=ends[ends.length-1].l-(H-8);if(over>0)for(let k=ends.length-1,m=H-8;k>=0;k--){ends[k].l=Math.min(ends[k].l,m);m=ends[k].l-15}
+ for(let i=names.length-1;i>=0;i--)g+=`<path d="M${curve.map(r=>x(r[0]).toFixed(1)+' '+y(r[i+1]).toFixed(1)).join('L')}" fill="none" stroke="${col(i)}" stroke-width="${who===i?4:2}" stroke-linejoin="round" ${who>=0&&who!==i?'opacity=".3"':''}/>`;
+ const ex=x(curve[curve.length-1][0]);for(const e of ends)g+=`<path d="M${ex+2} ${e.y}L${ex+10} ${e.l}" stroke="${col(e.i)}" stroke-width="2"/><text class="end" x="${ex+13}" y="${e.l+4}">${esc(W<520?e.n.split(' ')[0]:e.n)}</text>`;
+ const t=$('tip');if(hov!==null){const k=Math.max(0,Math.min(curve.length-1,Math.round(hov/(W-R)*390))),r=curve[k];g+=`<path d="M${x(r[0])} 6V${H-20}" stroke="var(--ink)"/>`;t.textContent=clock(r[0])+'\n'+names.map((n,i)=>[r[i+1],n]).sort((a,b)=>b[0]-a[0]).map(([v,n])=>usd(v)+'  '+n).join('\n');t.style.display='block';t.style.left=(x(r[0])>W/2?Math.max(0,x(r[0])-180):x(r[0])+12)+'px';t.style.top='14px'}else t.style.display='none';
+ s.innerHTML=g}
+$('profit').addEventListener('pointermove',e=>{hov=e.clientX-$('profit').getBoundingClientRect().left;charts()});$('profit').addEventListener('pointerleave',()=>{hov=null;charts()});
+function plan(d){const q=d.quote_cents&&d.quote_shares?`, and quotes ${n0(d.quote_shares)} shares each side ${d.quote_cents}¢ from the middle`:'';return (d.target_shares?`Wants ${n0(Math.abs(d.target_shares))} shares ${d.target_shares>0?'long':'short'}, ${d.urgency}`:'Wants no position')+q+(d.price_limit&&d.target_shares?`, limit ${usd(d.price_limit,2)}`:'')}
+function feed(){const all=[...day.news.map((n,i)=>({step:n[0],news:i+1,text:n[1],bp:n[2]})),...day.decisions.filter(d=>d.reason&&(who<0||d.who===who))].sort((a,b)=>a.step-b.step);
+ // Decisions that change something say the most, so show those unless one competitor is selected.
+ const before={},list=all.filter(d=>{if(d.news)return true;const k=[d.target_shares,d.quote_cents,d.quote_shares].join(),same=before[d.who]===k;before[d.who]=k;return who>=0||!same&&!(d.step===0&&!d.target_shares&&!d.quote_shares)});
+ $('feed').innerHTML=list.slice(0,shown).map(d=>d.news?`<li><span>${clock(d.step)}</span><div class="head">News ${d.news}: ${esc(d.text)}<em>Real effect on the value: ${d.bp>0?'+':''}${(d.bp/100).toFixed(2)}%</em></div></li>`:`<li><span>${clock(d.step)}</span><i class="key" style="background:${col(d.who)}"></i><b>${esc(names[d.who])}</b><div class="txt">${esc(d.reason)}<em>${plan(d)}</em></div></li>`).join('');$('more').hidden=list.length<=shown}
+$('more').addEventListener('click',()=>{shown+=30;feed()});
+function openDay(i){di=i;day=week.days[i];names=day.final.map(f=>f.name);shown=20;$('days').innerHTML=week.days.map((d,k)=>`<button data-d="${k}" aria-pressed="${k===i}">Day ${k+1}</button>`).join('');
+ $('filter').innerHTML=['Everyone, changes only',...week.competitors.map(p=>p.name)].map((n,k)=>`<button data-w="${k-1}" aria-pressed="${k-1===who}">${esc(n)}</button>`).join('');feed();setPlay(false);restart();goto(STEPS);keep()}
+$('days').addEventListener('click',e=>{if(e.target.dataset.d)openDay(+e.target.dataset.d)});
+$('filter').addEventListener('click',e=>{if(e.target.dataset.w===undefined)return;who=+e.target.dataset.w;shown=20;[...$('filter').children].forEach(b=>b.setAttribute('aria-pressed',+b.dataset.w===who));feed();charts();keep()});
+function setPlay(p){playing=p;$('go').textContent=p?'Pause':'Play'}
+$('go').addEventListener('click',()=>{if(!playing&&at>=STEPS)goto(0);setPlay(!playing)});
+const speeds=[...document.querySelectorAll('[data-v]')];speeds.forEach(b=>b.addEventListener('click',()=>{speed=+b.dataset.v;speeds.forEach(x=>x.setAttribute('aria-pressed',x===b))}));
+$('seek').addEventListener('input',()=>{setPlay(false);goto(+$('seek').value)});
+function frame(t){const dt=Math.min(.1,(t-last)/1000);if(playing&&t-last>50){last=t;goto(Math.min(STEPS,at+Math.max(1,Math.round(dt*speed))));if(at>=STEPS)setPlay(false)}else if(!playing)last=t;requestAnimationFrame(frame)}
+function ranking(){const t=week.table,n=week.days.length,ai=new Set(week.competitors.map(p=>p.name)),top=t.find(r=>ai.has(r.name)),order=week.days[0].final.map(f=>f.name);
+ // Compare the best two day by day, because they traded the same days.
+ const diff=t.length>1?t[0].days.map((v,i)=>v-t[1].days[i]):[0],mean=diff.reduce((a,b)=>a+b,0)/n,sd=n>1?Math.sqrt(diff.reduce((a,b)=>a+(b-mean)**2,0)/(n-1)/n):1/0;
+ // Two-sided 95% points of Student's t for this many days.
+ const T=[0,12.71,4.3,3.18,2.78,2.57,2.45,2.36,2.31,2.26,2.23],crit=T[n-1]||2.1,sure=mean>crit*sd,rule=t.filter(r=>!ai.has(r.name)&&r.average>top.average);
+ $('title').textContent=`${top.name} ${top.average>0?'made':'lost'} ${usd(Math.abs(top.average))} a day, the best of ${week.competitors.length} AI traders`;
+ $('lead').textContent=(week.through==='nobody'?'Test data: these decisions were random, with no AI. ':'')+(rule.length?`${rule.map(r=>r.name).join(' and ')}, which ${rule.length>1?'follow':'follows'} a simple rule with no AI, did better. `:'Both simple rules without AI did worse. ')+(sure?`Over ${n} days ${t[0].name}’s lead is larger than luck would usually explain.`:`With only ${n} day${n>1?'s':''}, the order could still be luck.`);
+ $('how').textContent=`Average profit a day over ${n} days. Everyone starts each day with $1,000,000. The bars show where the true average probably lies (95%).`;
+ let lo=0,hi=0;for(const r of t){lo=Math.min(lo,r.average-crit*r.error);hi=Math.max(hi,r.average+crit*r.error)}const x=v=>((v-lo)/(hi-lo||1)*96+2).toFixed(2);
+ $('ranks').innerHTML=`<div class="rank dim"><i></i><div>Trader</div><div class="range"><span style="position:absolute;left:${x(0)}%;transform:translateX(-50%)">$0</span></div><div class="num">Average</div><div class="num best">Best days</div></div>`+t.map(r=>{const p=week.competitors.find(p=>p.name===r.name),i=order.indexOf(r.name);return `<div class="rank"><i class="key" style="background:${col(i)}"></i><div><b>${esc(r.name)}</b><span>${p?esc(p.style||p.model):r.name==='Buy and hold'?'No AI: buys 5,000 at the open':'No AI: a random position every 15 minutes'}</span></div><div class="range"><u style="left:${x(0)}%"></u><i style="left:${x(r.average-crit*r.error)}%;width:${x(r.average+crit*r.error)-x(r.average-crit*r.error)}%;background:${col(i)}"></i><b style="left:${x(r.average)}%;background:${col(i)}"></b></div><div class="num">${usd(r.average)}</div><div class="num best">${r.best_days} of ${n}</div></div>`}).join('')}
+async function openWeek(name,d=0){const r=await fetch(`results/${name}.json`);if(!r.ok)throw 0;week=await r.json();$('week').value=name;ranking();openDay(Math.min(d,week.days.length-1))}
+$('week').addEventListener('change',()=>openWeek($('week').value).catch(fail));
+function fail(){$('lead').textContent='The results could not be loaded. Open this page through a web server, not as a file.'}
+function keep(){window.claude?.hot?.snapshot?.(()=>({week:$('week').value,day:di,who}))}
+const boot=async h=>{try{c=await createEngine();const list=(await(await fetch('results/index.json')).json()).reverse();$('week').innerHTML=list.map(n=>`<option>${esc(n)}</option>`).join('');who=h?.who??-1;await openWeek(list.includes(h?.week)?h.week:list[0],h?.day||0);const ro=new ResizeObserver(()=>state&&charts());ro.observe($('profit'));requestAnimationFrame(frame)}catch(e){console.error(e);fail()}};
+window.claude?.hot?.ready?window.claude.hot.ready(boot):boot(window.claude?.hot?.data??{});
+}
+</script></body></html>

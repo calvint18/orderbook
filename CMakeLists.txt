@@ -14,13 +14,16 @@ if(ORDERBOOK_WERROR)
   add_compile_options(-Werror)
 endif()
 add_compile_options(-Wall -Wextra -Wpedantic -Wshadow -Wconversion)
+# Simulated days must come out the same on every machine, so never fuse a
+# multiplication and an addition into one rounding.
+add_compile_options(-ffp-contract=off)
 if(ORDERBOOK_SANITIZE)
   add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
 add_library(orderbook
-  src/backtest.cpp src/market_sim.cpp src/exchange.cpp src/itch.cpp src/itch_auction.cpp src/itch_match.cpp src/journal.cpp
+  src/backtest.cpp src/market_sim.cpp src/trading_day.cpp src/exchange.cpp src/itch.cpp src/itch_auction.cpp src/itch_match.cpp src/journal.cpp
   src/order_book.cpp)
 target_include_directories(orderbook PUBLIC include)
 
@@ -38,6 +41,12 @@ target_link_libraries(itch_auction PRIVATE orderbook)
 
 add_executable(itch_backtest src/backtest_main.cpp)
 target_link_libraries(itch_backtest PRIVATE orderbook)
+
+add_executable(arena src/arena_main.cpp)
+target_link_libraries(arena PRIVATE orderbook)
+
+add_executable(itch_stats src/itch_stats_main.cpp)
+target_link_libraries(itch_stats PRIVATE orderbook)
 
 add_executable(itch_filter src/itch_filter_main.cpp)
 target_link_libraries(itch_filter PRIVATE orderbook)
@@ -78,6 +87,10 @@ add_executable(market_sim_test tests/market_sim_test.cpp)
 target_link_libraries(market_sim_test PRIVATE orderbook)
 add_test(NAME market_sim COMMAND market_sim_test)
 
+add_executable(trading_day_test tests/trading_day_test.cpp)
+target_link_libraries(trading_day_test PRIVATE orderbook)
+add_test(NAME trading_day COMMAND trading_day_test)
+
 add_executable(journal_test tests/journal_test.cpp)
 target_link_libraries(journal_test PRIVATE orderbook)
 add_test(NAME journal COMMAND journal_test)
@@ -94,6 +107,8 @@ find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
   add_test(NAME server COMMAND Python3::Interpreter
     ${CMAKE_SOURCE_DIR}/tests/server_test.py $<TARGET_FILE:orderbook_server>)
+  add_test(NAME tournament COMMAND Python3::Interpreter
+    ${CMAKE_SOURCE_DIR}/tests/tournament_test.py $<TARGET_FILE:arena>)
   add_test(NAME power COMMAND Python3::Interpreter
     ${CMAKE_SOURCE_DIR}/tests/power_test.py $<TARGET_FILE:orderbook_cli>)
   set_tests_properties(power PROPERTIES SKIP_RETURN_CODE 77)

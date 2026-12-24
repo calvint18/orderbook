@@ -78,6 +78,49 @@ draws what the engine reports. Their profits say nothing about real trading.
 `web/build.sh` rebuilds `web/engine.js` (needs Emscripten), and
 `node tests/web_test.js` clicks through the page (needs Playwright).
 
+## A tournament between AI traders
+
+`arena/tournament.py` lets AI models trade one made-up stock against each other
+in this order book. Each day has an opening auction, 6.5 hours of trading with
+news, fees and rebates, and a closing auction. A competitor sees the market every
+15 minutes and after each headline, then says what position it wants and how to
+get there. Code carries that out with ordinary orders, once a second. Nobody sets
+the price. Two rules without AI trade alongside, to compare with.
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+arena/tournament.py --name test --through nobody --results /tmp/results   # free, random decisions
+arena/tournament.py                                                       # AI, on your Claude plan
+arena/tournament.py --through api                                         # AI, on an API key
+node tests/replay_test.js arena/results/*.json                            # check the results
+```
+
+The competitors, their model, the number of days and a spending limit are in
+`arena/competitors.json`. With Claude Haiku 5.5, five competitors make about 150
+decisions a day, which cost about $0.14 at API prices.
+
+To see the results, run `web/serve.sh` and open the address it prints. The page
+runs each day again from the saved decisions and compares every profit.
+
+`arena stats 10` describes simulated days and `itch_stats <file> <symbol...>` real
+ones, with the same code. Averages over simulated days 1 to 10, beside one real
+day (9 December 2025):
+
+| | Simulated | AAPL | AMZN | MSFT |
+|---|---|---|---|---|
+| Spread, cents | 2.2 | 2.1 | 1.9 | 5.3 |
+| Trades a minute | 105 | 109 | 76 | 65 |
+| Shares a trade | 117 | 112 | 84 | 47 |
+| Orders cancelled | 92% | 92% | 90% | 87% |
+| One-minute volatility, basis points | 3.6 | 4.2 | 4.4 | 3.8 |
+| Kurtosis of those moves | 13.8 | 8.1 | 10.7 | 6.7 |
+| Shares at the best price | 726 | 206 | 139 | 68 |
+
+What is less real: news jumps are sharper (the kurtosis) and more shares wait at
+the best price than for these stocks. There is one stock, no wider market, and
+the background traders follow rules that I wrote. Profits here say nothing about
+real trading.
+
 ## Replay Nasdaq data
 
 `itch_replay` rebuilds every book from a TotalView-ITCH 5.0 daily file and
@@ -196,6 +239,9 @@ order flow slower.
 - `market`: the auction check and the strategy test on small made-up feeds
 - `market_sim`: shares and money balance after every step of the bot market, and it
   reacts to news, missing market makers and halts as the page says
+- `trading_day`: accounts, limits and costs of a tournament day, and whether it
+  still looks like the real days
+- `tests/replay_test.js`: saved tournaments come out the same in the browser build
 - `journal`: recovery after a cut at every byte, corruption, and equivalence of
   the restored exchange
 - `power`: simulated power cuts at every step that touches the disk, losing

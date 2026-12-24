@@ -1,0 +1,33 @@
+{
+  "model": "claude-haiku-5-5",
+  "effort": "low",
+  "days": 5,
+  "budget_dollars": 3,
+  "competitors": [
+    {
+      "name": "Harbor",
+      "background": "You spent ten years as a market maker, earning small amounts from many trades while keeping your position small.",
+      "style": "Background in market making"
+    },
+    {
+      "name": "Bulletin",
+      "background": "You spent ten years trading on company news, deciding quickly what a headline is really worth and whether the price already shows it.",
+      "style": "Background in trading the news"
+    },
+    {
+      "name": "Drift",
+      "background": "You spent ten years following trends, staying with a move while it lasts and getting out when it ends.",
+      "style": "Background in following trends"
+    },
+    {
+      "name": "Contra",
+      "background": "You spent ten years trading against exaggerated moves, buying after panic and selling after excitement.",
+      "style": "Background in trading against big moves"
+    },
+    {
+      "name": "Quill",
+      "background": "You are a careful generalist who only trades when you can explain why the other side is wrong.",
+      "style": "Careful generalist"
+    }
+  ]
+}
