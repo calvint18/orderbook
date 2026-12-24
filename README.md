@@ -65,6 +65,19 @@ one, most of it waiting for the disk.
 Limits: it listens on localhost only, because the connection is not encrypted.
 Order ids are shared by all traders of a symbol.
 
+## Watch bots trade
+
+Open `web/index.html` in a browser. Five simple bots trade a made-up stock
+through this engine, compiled to WebAssembly, so nothing needs a server. You can
+send news, remove the market makers, have a fund sell 5,000 shares, hold an
+auction, or place an order and see how many shares are ahead of it.
+
+The bots are in `src/market_sim.cpp` and are tested like the rest. The page only
+draws what the engine reports. Their profits say nothing about real trading.
+
+`web/build.sh` rebuilds `web/engine.js` (needs Emscripten), and
+`node tests/web_test.js` clicks through the page (needs Playwright).
+
 ## Replay Nasdaq data
 
 `itch_replay` rebuilds every book from a TotalView-ITCH 5.0 daily file and
@@ -181,6 +194,8 @@ order flow slower.
   books match it after every event
 - `ladder`, `id_map`: the two containers against the standard library
 - `market`: the auction check and the strategy test on small made-up feeds
+- `market_sim`: shares and money balance after every step of the bot market, and it
+  reacts to news, missing market makers and halts as the page says
 - `journal`: recovery after a cut at every byte, corruption, and equivalence of
   the restored exchange
 - `power`: simulated power cuts at every step that touches the disk, losing

@@ -20,7 +20,7 @@ if(ORDERBOOK_SANITIZE)
 endif()
 
 add_library(orderbook
-  src/backtest.cpp src/exchange.cpp src/itch.cpp src/itch_auction.cpp src/itch_match.cpp src/journal.cpp
+  src/backtest.cpp src/market_sim.cpp src/exchange.cpp src/itch.cpp src/itch_auction.cpp src/itch_match.cpp src/journal.cpp
   src/order_book.cpp)
 target_include_directories(orderbook PUBLIC include)
 
@@ -73,6 +73,10 @@ add_test(NAME itch COMMAND itch_test)
 add_executable(market_test tests/market_test.cpp)
 target_link_libraries(market_test PRIVATE orderbook)
 add_test(NAME market COMMAND market_test)
+
+add_executable(market_sim_test tests/market_sim_test.cpp)
+target_link_libraries(market_sim_test PRIVATE orderbook)
+add_test(NAME market_sim COMMAND market_sim_test)
 
 add_executable(journal_test tests/journal_test.cpp)
 target_link_libraries(journal_test PRIVATE orderbook)
