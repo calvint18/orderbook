@@ -83,6 +83,32 @@ void crossed_quotes_do_not_match() {  // normal in the feed before the open
   CHECK(r.stocks()[1].book.size() == 2);
 }
 
+Message at(Message m, int hour, int minute) {
+  auto ns = static_cast<std::uint64_t>(hour * 60 + minute) * 60'000'000'000;
+  for (std::size_t i = 10; i > 4; --i, ns >>= 8) m.bytes[i] = static_cast<unsigned char>(ns);
+  return m;
+}
+
+void checks_executions_against_priority() {
+  ItchReplay r;
+  const auto send = [&](const Message& m) { r.message(m.bytes); };
+  send(add(1, 1, Side::Buy, 5, 200));
+  send(add(1, 2, Side::Buy, 5, 200));
+  send(add(1, 3, Side::Buy, 5, 100));
+  send(at(executed(1, 1, 1), 9, 0));   // before the open: not checked
+  send(at(executed(1, 1, 1), 10, 0));  // first in line
+  send(at(executed(1, 2, 1), 10, 0));  // best price, but behind order 1
+  send(at(executed(1, 3, 1), 10, 0));  // worse price
+  CHECK(r.stats().executions == 3 && r.stats().executions_at_best_price == 2);
+  CHECK(r.stats().executions_in_priority == 1);
+
+  send(add(2, 4, Side::Buy, 5, 100));
+  send(add(2, 5, Side::Sell, 5, 101));
+  send(add(1, 6, Side::Sell, 5, 200));  // crosses stock 1
+  send(at(erase(1, 3), 15, 59));
+  CHECK(r.stats().symbols_quoted_at_close == 2 && r.stats().symbols_crossed_at_close == 1);
+}
+
 void bad_input_is_counted() {
   ItchReplay r;
   Message cut = add(1, 1, Side::Buy, 5, 100);
@@ -170,6 +196,7 @@ void replay_matches_exchange(const char* output) {
 int main(int argc, char** argv) {
   each_message_type();
   crossed_quotes_do_not_match();
+  checks_executions_against_priority();
   bad_input_is_counted();
   replay_matches_exchange(argc > 1 ? argv[1] : nullptr);
 }

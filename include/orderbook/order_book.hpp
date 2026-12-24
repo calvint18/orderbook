@@ -122,7 +122,9 @@ class OrderBook {
   }
 
   // Rests an order without matching it, to rebuild a book from a feed that
-  // reports the matches itself. This can leave the book crossed.
+  // reports the matches itself. This can leave the book crossed. Orders at a
+  // price queue by id, not arrival: Nasdaq numbers orders by priority, and an
+  // order can appear in the feed after others that it ranks ahead of.
   Status restore(const NewOrder& order);
 
   Status cancel(OrderId id);
@@ -136,6 +138,7 @@ class OrderBook {
   std::optional<Price> best_bid() const;
   std::optional<Price> best_ask() const;
   std::optional<OrderInfo> find(OrderId id) const;  // resting orders only
+  std::optional<OrderId> front(Side side) const;  // next order to trade on this side
   std::optional<Price> last_trade() const { return last_trade_; }
   std::size_t waiting_stops() const { return stop_index_.size(); }
   // Allocates room for this many resting orders up front.
@@ -213,7 +216,8 @@ class OrderBook {
   bool can_fill(const NewOrder& order) const;
   bool would_cross(Side side, Price price) const;
   void rest(const NewOrder& order, Quantity quantity);
-  void push_back(Slot slot);  // joins the queue of its level
+  // Joins the queue of its level ahead of `next`, or at the back for kNone.
+  void insert_before(Slot slot, Slot next);
   void detach(Slot slot);     // leaves that queue, which may become empty
   void unlink(Slot slot);     // detaches and frees the order
   void remove(Slot slot);

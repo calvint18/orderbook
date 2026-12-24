@@ -70,6 +70,26 @@ void ItchReplay::reduce(OrderBook& book, OrderId id, Quantity shares) {
   }
 }
 
+void ItchReplay::check_execution(const OrderBook& book, OrderId id) {
+  const auto order = book.find(id);
+  if (!order) return;  // counted as unknown by the caller
+  ++stats_.executions;
+  const auto best = order->side == Side::Buy ? book.best_bid() : book.best_ask();
+  if (order->price == best) ++stats_.executions_at_best_price;
+  if (id == book.front(order->side)) ++stats_.executions_in_priority;
+}
+
+void ItchReplay::check_quotes() {
+  quotes_checked_ = true;
+  for (const Stock& s : stocks_) {
+    const auto bid = s.book.best_bid();
+    const auto ask = s.book.best_ask();
+    if (!bid || !ask) continue;
+    ++stats_.symbols_quoted_at_close;
+    if (*bid >= *ask) ++stats_.symbols_crossed_at_close;
+  }
+}
+
 void ItchReplay::message(std::span<const unsigned char> bytes) {
   ++stats_.messages;
   if (bytes.empty()) {
@@ -91,6 +111,12 @@ void ItchReplay::message(std::span<const unsigned char> bytes) {
     return;
   }
 
+  std::uint64_t time = 0;  // nanoseconds since midnight
+  for (std::size_t i = 5; i < 11; ++i) time = time << 8 | bytes[i];
+  constexpr std::uint64_t kMinute = 60'000'000'000;
+  const bool regular_hours = time >= (9 * 60 + 31) * kMinute && time < (15 * 60 + 59) * kMinute;
+  if (time >= (15 * 60 + 59) * kMinute && !quotes_checked_) check_quotes();
+
   ++stats_.book_events;
   OrderBook& book = target.book;
   const auto id = big_endian<std::uint64_t>(bytes, 11);
@@ -105,6 +131,8 @@ void ItchReplay::message(std::span<const unsigned char> bytes) {
           big_endian<std::uint32_t>(bytes, 20), big_endian<std::uint32_t>(bytes, 32));
       break;
     case 'E':
+      if (regular_hours) check_execution(book, id);
+      [[fallthrough]];
     case 'C':
     case 'X':
       reduce(book, id, big_endian<std::uint32_t>(bytes, 19));

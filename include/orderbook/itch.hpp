@@ -20,6 +20,14 @@ class ItchReplay {
     std::uint64_t book_events = 0;     // messages that change a book
     std::uint64_t unknown_orders = 0;  // refer to an order that is not on the book
     std::uint64_t malformed = 0;       // too short, or with impossible values
+    // Executions during regular hours at the order's own price, and how many of
+    // them hit the order that price-time priority says is next. Nasdaq decided
+    // these, so they test the rebuilt books against an independent source.
+    std::uint64_t executions = 0;
+    std::uint64_t executions_in_priority = 0;
+    std::uint64_t executions_at_best_price = 0;
+    std::uint64_t symbols_crossed_at_close = 0;  // bid at or above ask at 15:59
+    std::uint64_t symbols_quoted_at_close = 0;   // with both a bid and an ask
     bool truncated = false;            // input ended partway through a message
   };
 
@@ -44,6 +52,10 @@ class ItchReplay {
   void add(OrderBook& book, OrderId id, Side side, Quantity shares, Price price);
   void reduce(OrderBook& book, OrderId id, Quantity shares);
 
+  void check_execution(const OrderBook& book, OrderId id);
+  void check_quotes();
+
+  bool quotes_checked_ = false;
   Stats stats_;
   std::vector<Stock> stocks_;
 };

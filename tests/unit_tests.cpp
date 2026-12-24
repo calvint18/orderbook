@@ -331,6 +331,20 @@ static void copies_are_independent() {
   CHECK(original.size() == 1 && duplicate.depth(Buy).empty());
 }
 
+static void restored_orders_queue_by_id() {
+  OrderBook b;
+  for (OrderId id : {OrderId{5}, OrderId{2}, OrderId{9}, OrderId{3}, OrderId{1}}) {
+    NewOrder order;
+    order.id = id;
+    order.price = 100;
+    order.quantity = 1;
+    CHECK(b.restore(order) == Status::Accepted);
+  }
+  CHECK((b.depth(Buy) == Levels{{100, 5, 5}}));
+  CHECK((copy(b.add(10, Sell, Market, 0, 9)) == Trades{
+      {1, 10, 100, 1}, {2, 10, 100, 1}, {3, 10, 100, 1}, {5, 10, 100, 1}, {9, 10, 100, 1}}));
+}
+
 static void moved_from_book_is_usable() {
   OrderBook b;
   for (OrderId id = 1; id <= 100; ++id) b.add(id, Buy, Limit, 100, 1);
@@ -392,8 +406,9 @@ int main() {
   iceberg_reduces_hidden_part_first();
   iceberg_display_limits();
   copies_are_independent();
+  restored_orders_queue_by_id();
   moved_from_book_is_usable();
   levels_stay_sorted();
   extreme_values();
-  std::cout << "27 unit tests passed\n";
+  std::cout << "28 unit tests passed\n";
 }

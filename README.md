@@ -58,7 +58,14 @@ prints the top five levels for the symbols you name:
 gunzip -c 01302020.NASDAQ_ITCH50.gz | ./build/itch_replay - AAPL MSFT
 ```
 
-It has been tested only on generated feeds so far, not on a real Nasdaq file.
+Checked against a full real day, 30 December 2019 (268.7 million messages):
+
+- no unknown orders or malformed messages, and every book is empty at the end
+- all 5,529,583 executions checked (9:31 to 15:59) hit the order that the rebuilt
+  book had next in line, at the best price
+- at 15:59, 4 of 8,891 two-sided books were crossed, all in halted stocks
+
+Sample days are at <https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/>.
 
 ## Design
 

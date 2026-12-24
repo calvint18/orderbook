@@ -32,6 +32,14 @@ int main(int argc, char** argv) {
   const auto& stats = replay.stats();
   std::cout << stats.messages << " messages, " << stats.book_events << " book events, "
             << stats.unknown_orders << " unknown orders, " << stats.malformed << " malformed\n";
+  std::cout << "regular-hours executions: " << stats.executions << ", at best price "
+            << stats.executions_at_best_price << ", next in priority "
+            << stats.executions_in_priority << '\n'
+            << "at 15:59: " << stats.symbols_quoted_at_close << " two-sided books, "
+            << stats.symbols_crossed_at_close << " crossed\n";
+  std::size_t left = 0;
+  for (const auto& stock : replay.stocks()) left += stock.book.size();
+  std::cout << left << " orders left at the end\n";
   std::cerr << static_cast<double>(stats.messages) / elapsed.count() / 1e6
             << " M messages/s, including reading\n";
 

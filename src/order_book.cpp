@@ -77,6 +77,16 @@ Status OrderBook::restore(const NewOrder& order) {
   if (exists(order.id)) return Status::DuplicateId;
   if (!valid_display(order.display, order.quantity)) return Status::InvalidDisplay;
   rest(order, order.quantity);
+
+  const Slot slot = index_.find(order.id);
+  Slot next = slot;
+  while (pool_[next].prev != kNone && pool_[pool_[next].prev].id > order.id) {
+    next = pool_[next].prev;
+  }
+  if (next != slot) {
+    detach(slot);
+    insert_before(slot, next);
+  }
   return Status::Accepted;
 }
 
@@ -225,6 +235,12 @@ std::optional<OrderInfo> OrderBook::find(OrderId id) const {
   return OrderInfo{order.side, order.price, order.quantity + order.hidden};
 }
 
+std::optional<OrderId> OrderBook::front(Side side) const {
+  const Ladder& refs = ladder(side);
+  if (refs.empty()) return std::nullopt;
+  return pool_[levels_[refs.back().level].head].id;
+}
+
 void OrderBook::reserve(std::size_t orders) {
   pool_.reserve(orders);
   free_.reserve(orders);
@@ -274,7 +290,7 @@ Quantity OrderBook::match(const NewOrder& order, bool& stopped) {
         detach(slot);
         maker.quantity = std::min(maker.display, maker.hidden);
         maker.hidden -= maker.quantity;
-        push_back(slot);
+        insert_before(slot, kNone);
       }
     }
     if (level.head == kNone) {
@@ -347,17 +363,17 @@ void OrderBook::rest(const NewOrder& order, Quantity quantity) {
     free_.pop_back();
     pool_[slot] = entry;
   }
-  push_back(slot);
+  insert_before(slot, kNone);
   index_.insert(order.id, slot);
 }
 
-void OrderBook::push_back(Slot slot) {
+void OrderBook::insert_before(Slot slot, Slot next) {
   Order& order = pool_[slot];
   Level& level = levels_[order.level];
-  order.prev = level.tail;
-  order.next = kNone;
-  (level.tail == kNone ? level.head : pool_[level.tail].next) = slot;
-  level.tail = slot;
+  order.prev = next == kNone ? level.tail : pool_[next].prev;
+  order.next = next;
+  (order.prev == kNone ? level.head : pool_[order.prev].next) = slot;
+  (next == kNone ? level.tail : pool_[next].prev) = slot;
   level.quantity += order.quantity;
   level.hidden += order.hidden;
   ++level.orders;
