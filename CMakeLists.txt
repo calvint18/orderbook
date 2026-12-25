@@ -23,7 +23,7 @@ if(ORDERBOOK_SANITIZE)
 endif()
 
 add_library(orderbook
-  src/backtest.cpp src/fast_path.cpp src/market_sim.cpp src/trading_day.cpp src/exchange.cpp src/itch.cpp src/itch_auction.cpp src/itch_match.cpp src/journal.cpp
+  src/backtest.cpp src/exchange_sim.cpp src/fast_path.cpp src/order_session.cpp src/market_sim.cpp src/trading_day.cpp src/exchange.cpp src/itch.cpp src/itch_auction.cpp src/itch_match.cpp src/journal.cpp
   src/order_book.cpp)
 target_include_directories(orderbook PUBLIC include)
 
@@ -54,6 +54,15 @@ target_link_libraries(signal_export PRIVATE orderbook)
 add_executable(signal_backtest src/signal_backtest_main.cpp)
 target_link_libraries(signal_backtest PRIVATE orderbook)
 
+add_executable(queue_backtest src/queue_backtest_main.cpp)
+target_link_libraries(queue_backtest PRIVATE orderbook)
+
+add_executable(practice_exchange src/practice_exchange_main.cpp)
+target_link_libraries(practice_exchange PRIVATE orderbook)
+
+add_executable(trader src/trader_main.cpp)
+target_link_libraries(trader PRIVATE orderbook)
+
 add_executable(itch_filter src/itch_filter_main.cpp)
 target_link_libraries(itch_filter PRIVATE orderbook)
 
@@ -80,7 +89,7 @@ add_executable(id_map_test tests/id_map_test.cpp)
 target_link_libraries(id_map_test PRIVATE orderbook)
 add_test(NAME id_map COMMAND id_map_test)
 
-foreach(name feed_book risk fast_path)
+foreach(name feed_book risk fast_path queue_backtest)
   add_executable(${name}_test tests/${name}_test.cpp)
   target_link_libraries(${name}_test PRIVATE orderbook)
   add_test(NAME ${name} COMMAND ${name}_test)
@@ -123,10 +132,19 @@ find_program(VERILATOR verilator)
 if(VERILATOR)
   add_executable(hardware_day tests/hardware_day.cpp)
   target_link_libraries(hardware_day PRIVATE orderbook)
-  add_test(NAME hardware COMMAND sh -c "$<TARGET_FILE:hardware_day> hardware.itch && \
-    ${CMAKE_SOURCE_DIR}/hardware/build.sh ${CMAKE_BINARY_DIR}/hardware 8 2 && \
-    ./hardware/hardware_test hardware.itch TEST")
+  # A small table, which gets crowded, and one that is larger than the price levels.
+  foreach(sets 8 14)
+    add_test(NAME hardware_${sets} COMMAND sh -c "$<TARGET_FILE:hardware_day> hardware${sets}.itch && \
+      ${CMAKE_SOURCE_DIR}/hardware/build.sh ${CMAKE_BINARY_DIR}/hardware${sets} ${sets} 2 && \
+      ./hardware${sets}/hardware_test hardware${sets}.itch TEST")
+  endforeach()
+  # The version for a real board, with every bit on its serial line.
+  add_test(NAME board COMMAND sh -c "$<TARGET_FILE:hardware_day> board.itch 20000 34260 && \
+    ${CMAKE_SOURCE_DIR}/hardware/board_test.sh ${CMAKE_BINARY_DIR}/board board.itch TEST")
 endif()
+
+# The exchange and the trader as two programs, over a network that loses packets.
+add_test(NAME live COMMAND ${CMAKE_SOURCE_DIR}/tests/live_test.sh $<TARGET_FILE_DIR:trader>)
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)

@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "orderbook/fill_model.hpp"
 #include "orderbook/risk.hpp"
 #include "orderbook/signals.hpp"
 
@@ -35,6 +36,13 @@ struct StockModel {
 // One line for each stock: symbol, then a weight and a limit for each signal.
 // Throws std::runtime_error if the file is not valid.
 std::vector<StockModel> read_models(std::istream& in);
+
+struct StockFillModel {
+  std::string symbol;
+  FillModel model;
+};
+// The same for research/fill_models.txt.
+std::vector<StockFillModel> read_fill_models(std::istream& in);
 
 // A message to the exchange, laid out like Enter Order, Replace Order and Cancel
 // Order in Nasdaq's OUCH 5.0.
@@ -84,21 +92,28 @@ struct OrderMessage {
 };
 
 // Everything between a market data message and an order: the book, the signals,
-// the prediction, the strategy, the risk checks and the message to send.
+// the strategy, the risk checks and the message to send.
 //
-// The strategy is "make" of signal_backtest. It keeps an order at the best bid
-// while the predicted move is good enough for one, and the same at the best ask.
+// The strategy is the one of queue_backtest. It keeps an order at the best bid
+// while a fill there would be worth having, given the order's place in the queue,
+// and the same at the best ask. It finds its own orders in the feed, so it knows
+// that place exactly.
 class FastPath {
  public:
   struct Settings {
-    float threshold = 0.8f;  // predicted move that an order needs, in half spreads
-    float pull = 0.2f;       // ... and how far it may fall below that before the order goes
+    // What a fill must be worth for a new order, in 1/10000 dollar a share after the
+    // rebate. An order stays until that falls below half.
+    float margin = 20;
+    // How much more it must be worth when the position is at its limit on that side,
+    // and less if it brings the position back.
+    float lean = 40;
+    float rebate = 20;
     Quantity shares = 100;
     std::int64_t position = 500;  // no buying or selling beyond this
     RiskGate::Limits limits;
   };
 
-  FastPath(const Settings& settings, const std::vector<StockModel>& models);
+  FastPath(const Settings& settings, const std::vector<StockFillModel>& models);
 
   // Starts following a stock, if there is a model for it.
   void listen(std::uint16_t locate, const std::string& symbol);
@@ -112,7 +127,9 @@ class FastPath {
     const std::size_t stock = number - 1u;
     Stock& s = stocks_[stock];
     const std::uint64_t time = fast_itch::time(m);
-    s.signals.update(time, s.book, fast_itch::apply(s.book, m));
+    const auto update = fast_itch::apply(s.book, m);
+    follow(s, m, update);
+    s.signals.update(time, s.book, update);
     const bool valid = s.signals.valid();
     const Price bid = s.signals.bid().price, ask = s.signals.ask().price;
     if (valid) risk_.quote(stock, (bid + ask) / 2, time);
@@ -120,16 +137,26 @@ class FastPath {
     if (valid && time >= kFrom && time < kTo && !risk_.stopped()) [[likely]] {
       const auto spy = spy_ ? stocks_[spy_ - 1u].signals.moves(time) : Signals::Three{};
       const auto qqq = qqq_ ? stocks_[qqq_ - 1u].signals.moves(time) : Signals::Three{};
-      const float move = s.model.predict(s.signals.values(time, s.book, spy, qqq));
-      const float half = static_cast<float>(ask - bid) * 0.5f;
+      const auto values = s.signals.values(time, s.book, spy, qqq);
+      const auto spread = static_cast<float>(ask - bid);
       ++predictions_;
       for (const int side : {0, 1}) {
-        const float needed = settings_.threshold - (s.on[side] ? settings_.pull : 0);
-        s.on[side] = (side == 0 ? move : -move) >= needed * half;
+        const Working& w = s.working[side];
+        const Price best = side == 0 ? bid : ask;
+        const bool resting = w.price == best;
+        const auto there = static_cast<std::int64_t>(s.book.shares_at(static_cast<Side>(side), best));
+        const std::int64_t ahead = resting && !w.busy ? std::min(w.ahead, there) : there;
+        const std::int64_t behind = std::max<std::int64_t>(there - ahead - (w.shown ? w.left : 0), 0);
+        const float worth = settings_.rebate +
+            s.model.worth(FillModel::values(values, static_cast<Side>(side), spread, 0,
+                                            static_cast<float>(ahead), static_cast<float>(behind)));
         const std::int64_t held = side == 0 ? risk_.position(stock) : -risk_.position(stock);
-        wanted[side] = s.on[side] && held + settings_.shares <= settings_.position;
+        const float needed = (resting ? settings_.margin / 2 : settings_.margin) +
+            settings_.lean * static_cast<float>(held) / static_cast<float>(settings_.position);
+        wanted[side] = worth > needed && held + settings_.shares <= settings_.position;
       }
     }
+    if (paused_ || late_) return {};
     std::size_t count = 0;
     for (const int side : {0, 1}) {
       Working& w = s.working[side];
@@ -141,15 +168,29 @@ class FastPath {
   }
 
   // What the exchange says about an order: that it is on the book, that some of
-  // it traded, or that what was left is gone. `reference` is from its message.
-  void accepted(std::uint32_t reference);
+  // it traded, or that what was left is gone. `reference` is from its message,
+  // and `id` is the order's number in the feed.
+  void accepted(std::uint32_t reference, OrderId id);
   void filled(std::uint32_t reference, Price price, Quantity shares, std::int64_t fee);
   void closed(std::uint32_t reference);
 
+  // While paused it follows the market but sends nothing, not even cancels.
+  void pause() { paused_ = true; }
+  void resume() { paused_ = false; }
+  // Likewise while the market data is known to be old.
+  void set_late(bool late) { late_ = late; }
+  std::vector<std::uint32_t> open_references() const;
+
   RiskGate& risk() { return risk_; }
+  std::uint64_t traded() const { return traded_; }  // shares
   std::uint64_t refused() const { return refused_; }
   std::uint64_t predictions() const { return predictions_; }
   std::size_t open_orders() const { return orders_.size(); }
+  // Shares ahead of the order on this side, or -1 if there is none in the feed.
+  std::int64_t ahead(std::size_t stock, Side side) const {
+    const Working& w = stocks_[stock].working[static_cast<int>(side)];
+    return w.shown && w.price != 0 ? w.ahead : -1;
+  }
 
  private:
   static constexpr std::uint64_t kMinute = 60'000'000'000;
@@ -160,13 +201,28 @@ class FastPath {
     Price price = 0;  // 0 for none
     std::uint32_t reference = 0;
     bool busy = false;  // a message is on its way; wait for the answer
+    OrderId id = 0;     // in the feed, once accepted
+    std::int64_t left = 0;
+    std::int64_t ahead = 0;
+    bool shown = false;  // the feed has it
+    // Orders in the feed that could be this one, until `id` is known.
+    struct Maybe {
+      OrderId id;
+      std::int64_t ahead;
+    };
+    std::vector<Maybe> maybe;
   };
+  static void reset(Working& w) {
+    auto maybe = std::move(w.maybe);  // keeps its memory
+    maybe.clear();
+    w = {};
+    w.maybe = std::move(maybe);
+  }
   struct Stock {
     FeedBook book;
     Signals signals;
-    Model model;
+    FillModel model;
     std::array<char, 8> symbol{};
-    bool on[2] = {};
     Working working[2];
   };
   struct Sent {
@@ -175,11 +231,35 @@ class FastPath {
     Quantity left;
   };
 
+  // Keeps the places in the queue up to date.
+  void follow(Stock& s, const unsigned char* m, const fast_itch::Update& update) {
+    for (Working& w : s.working) {
+      if (w.price == 0) [[likely]] continue;
+      const Side side = &w == s.working ? Side::Buy : Side::Sell;
+      if (const auto& gone = update.removed; gone.known && gone.side == side && gone.price == w.price) {
+        const OrderId id = fast_itch::id(m);
+        if (w.shown && id < w.id) w.ahead = std::max<std::int64_t>(w.ahead + gone.shares, 0);
+        for (auto& maybe : w.maybe) {
+          if (id < maybe.id) maybe.ahead += gone.shares;
+        }
+      }
+      if (const auto& added = update.added; added.known && added.side == side && added.price == w.price && !w.shown) {
+        const OrderId id = m[0] == 'U' ? fast_itch::load<std::uint64_t>(m + 19) : fast_itch::id(m);
+        const auto before = static_cast<std::int64_t>(s.book.shares_at(side, w.price)) - added.shares;
+        if (id == w.id) {
+          w.ahead = before;
+          w.shown = true;
+        } else if (w.id == 0 && added.shares == settings_.shares) {
+          w.maybe.push_back({id, before});
+        }
+      }
+    }
+  }
   std::size_t change(std::size_t stock, Stock& s, Side side, Price price, std::uint64_t time,
                      OrderMessage& out);
 
   Settings settings_;
-  std::vector<StockModel> models_;
+  std::vector<StockFillModel> models_;
   std::vector<Stock> stocks_;
   std::vector<std::uint16_t> index_ = std::vector<std::uint16_t>(1 << 16);  // 0 means not followed
   std::uint16_t spy_ = 0, qqq_ = 0;  // likewise
@@ -187,7 +267,8 @@ class FastPath {
   std::array<OrderMessage, 2> out_;
   std::unordered_map<std::uint32_t, Sent> orders_;  // that may still trade
   std::uint32_t reference_ = 0;
-  std::uint64_t refused_ = 0, predictions_ = 0;
+  std::uint64_t refused_ = 0, predictions_ = 0, traded_ = 0;
+  bool paused_ = false, late_ = false;
 };
 
 }  // namespace orderbook

@@ -237,14 +237,54 @@ against 0.14 cents. With swings of about $6,000 over these days, the
 Being slow costs money. Always quoting on December 12 lost $24,772 at 1 us,
 $27,812 at 10 us, $32,831 at 100 us and $47,270 at 1 ms.
 
+### Why the trades lost more, and a second try
+
+A resting order does not trade at random. It trades mostly when the price is
+about to move against it, and more so when few orders wait behind it. The first
+model predicts the price at any moment, so it says nothing about the moments when
+an order trades.
+
+`FillModel` answers the right question: what is a *fill* worth a second later,
+given the signals and the order's place in the queue? It learns from fills only.
+`QueueBacktest` keeps every order's place in the queue.
+
+```sh
+./build/queue_backtest day.itch 10 --record fills/120825       # for each day
+python3 research/fills.py fills --days 120825 ... --out research/fill_models.txt
+./build/queue_backtest day.itch 10 research/fill_models.txt
+```
+
+All eight December days were used to build this, each traded with weights from
+the other seven. The setting (20 to enter, 40 of lean, at most 500 shares held)
+was picked on those days, where about 70 were tried. Then two days that nothing had looked at,
+November 28, 2025 (a half day) and June 12, 2026, were run once:
+
+| | shares traded | profit after fees | for each share |
+|---|---|---|---|
+| 8 December days, always quoting | 98.0 million | -$151,904 | -0.155 cents |
+| 8 December days, fill model | 3.1 million | -$1,344 | -0.044 cents |
+| November 28, always quoting | 4.7 million | -$4,537 | -0.097 cents |
+| November 28, fill model | 0.14 million | +$1,905 | +1.399 cents |
+| June 12, always quoting | 8.3 million | +$11,942 | +0.145 cents |
+| June 12, fill model | 1.4 million | +$5,951 | +0.434 cents |
+
+So the trades no longer lose more per share than always quoting; on all of these
+days they did better. **That is not proof that it makes money.** Over the
+December days it roughly broke even, one stock can swing by thousands of dollars
+in a day, and on June 12 always quoting earned more in total. Two good days
+can be luck. It would take months of unseen days to tell. Each fill is
+worth a little more than nothing after a second, but most of that is
+gone by the time the position is closed.
+
 ## From market data to an order
 
-`FastPath` does everything in between: the book, the signals, the prediction, the
+`FastPath` does everything in between: the book, the signals, the fill model, the
 strategy, the risk checks and the order message, laid out like Nasdaq's OUCH 5.0.
-`tick_bench <day.itch> <models.txt>` times each message of a
-real day. On the first 5.3 million messages of a 2019 day, on a shared cloud
-machine, an order was ready about 200 ns (median) after its message, and 600 ns
-at the 99th percentile. The slowest took 40 us. That is the time inside the
+It finds its own orders in the feed, so it knows their exact place in the queue.
+`tick_bench <day.itch> <fill_models.txt>` times each message of a real day. On 11 million
+messages of a 2019 day, on a shared cloud machine, an order was ready 270 to
+370 ns (median) after its message, and 670 to 810 ns at the 99th percentile. The
+slowest took 0.3 ms. That is the time inside the
 program, without the network card.
 
 `RiskGate` sees every order before it leaves. It limits the size and value of an
@@ -252,8 +292,32 @@ order, the position if everything open were filled, the total value, the distanc
 from the market, the age of the quote and the orders per second. After too large a
 loss it stops all trading.
 
-Limits: the order layout was written from memory and never checked against a real
-exchange, and there is no login or network session.
+## Connected to an exchange
+
+`trader` runs `FastPath` over a real network, with the protocols that Nasdaq
+uses: market data in MoldUDP64 over UDP, and orders in OUCH over SoupBinTCP.
+`practice_exchange` is the other side, with the matching engine and other traders.
+
+```sh
+export ORDER_PASSWORD=practice
+./build/practice_exchange SPY ann 9000 60 100 5000 &   # a minute; loses 1% of the data, breaks the line
+./build/trader 127.0.0.1 9000 ann research/fill_models.txt
+```
+
+- Lost market data is asked for again. Until it is there, nothing new is sent.
+- When the order connection breaks, the trader logs in again, reads what it
+  missed, works out which orders never arrived, and cancels the rest. Only then
+  does it trade again.
+- When the market data stops for five seconds, or with Ctrl-C, it cancels every order
+  and leaves.
+
+In the tests both sides agree on every share and cent, and on the place of each order in the
+queue, after more than a thousand broken connections.
+
+Limits: this was never connected to a real exchange. The message layouts were
+written from memory of Nasdaq's documents and must be checked against them. A
+real connection also takes a membership or a broker, a private line and a
+certification test. The password travels unencrypted, as SoupBinTCP has it.
 
 ## The same in hardware
 
@@ -279,13 +343,31 @@ full day of December 18 everything matched, 59.9 million messages in each run:
 
 Such a run takes about 25 minutes.
 
-`speed.sh` lays it out on a Lattice ECP5-85. It uses 8% of the logic and 37% of
-the memory. The best of three layouts reached 157 MHz, and a 10-gigabit
-link needs 156.25. AAPL needs a larger table (`build.sh out 15 8`), which needs a
+`speed.sh` lays it out on a Lattice ECP5-85. It uses 8% of the logic and 38% of
+the memory. The best of three layouts reached 164 MHz, and a 10-gigabit
+link needs 156.25; one of the three missed it. AAPL needs a larger table (`build.sh out 15 8`), which needs a
 larger chip.
 
-Limits: it has only run in simulation, never on a chip. The network port, the
-exchange session and the 18-signal model are not in it.
+### On a board
+
+`ulx3s.sh` makes the file that programs a ULX3S, an open board with that chip
+(the ECP5-85 version). The computer sends market data over USB, and the board
+answers with its quotes, its orders and the cycles each order took.
+
+```sh
+hardware/ulx3s.sh out && openFPGALoader -b ulx3s out/ulx3s.bit
+c++ -std=c++20 -O2 -Iinclude -Ihardware hardware/board_run.cpp src/itch.cpp src/order_book.cpp -o board_run
+./board_run /dev/ttyUSB0 day.itch SPY 200000           # compares every answer with the model
+```
+
+`board_test.sh` runs the same program against a simulated board, down to each bit
+on the serial line. The layout reaches 78 MHz on the slower chip of that board and
+runs at 60, so an order takes 16 cycles or 267 ns.
+
+Limits: **it has never run on a real board**, only in simulation. The USB line
+is slow, about 2,000 messages a second, so it shows that the chip is right and how many cycles it
+takes, not that it keeps up with a live feed. The network port, the exchange
+session and the fill model are not in the chip.
 
 ## Design
 
@@ -339,10 +421,14 @@ order flow slower.
 - `feed_book`: the fast feed-only book against `OrderBook`; give it a file to do the
   same on a real day
 - `risk`: random orders and fills against a plain recount of every limit
-- `fast_path`: trades against the matching engine through the real message
-  formats, and both must agree on every share and cent
-- `hardware`: the chip design on a made-up day full of corner cases (needs
+- `fast_path`: trades on the practice exchange through the real message formats,
+  with a connection that keeps breaking; both must agree on every share, cent and
+  place in the queue
+- `live`: the same as two programs over the network, with lost packets
+- `queue_backtest`: queue places, fills and latency on small made-up markets
+- `hardware_*`: the chip design on a made-up day full of corner cases (needs
   Verilator)
+- `board`: the version for a real board, over a simulated serial line
 - `market`: the auction check and the strategy test on small made-up feeds
 - `market_sim`: shares and money balance after every step of the bot market, and it
   reacts to news, missing market makers and halts as the page says

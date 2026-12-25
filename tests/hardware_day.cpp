@@ -1,7 +1,8 @@
 // Writes a made-up ITCH day that visits the corners of the hardware design:
-//   hardware_day <output>
+//   hardware_day <output> [messages] [first second of the day]
 // Prices go in and out of its window, orders crowd its small table, whole price
 // levels empty, and other messages and another stock are mixed in.
+#include <cstdlib>
 #include <fstream>
 #include <map>
 #include <random>
@@ -19,11 +20,13 @@ void put(Bytes& m, std::size_t at, std::uint64_t value, int bytes) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 2) return 2;
+  if (argc < 2) return 2;
   std::ofstream out(argv[1], std::ios::binary);
   std::mt19937_64 random(5);
   const auto pick = [&](std::uint64_t n) { return random() % n; };
-  std::uint64_t time = (570ull * 60 + 55) * 1'000'000'000;  // trading starts at 9:31
+  const int messages = argc > 2 ? std::atoi(argv[2]) : 400'000;
+  // Trading starts at 9:31.
+  std::uint64_t time = (argc > 3 ? std::strtoull(argv[3], nullptr, 10) : 570 * 60 + 55) * 1'000'000'000;
   const auto message = [&](char type, std::size_t size, unsigned locate) {
     Bytes m(size, ' ');
     m[0] = static_cast<unsigned char>(type);
@@ -58,7 +61,7 @@ int main(int argc, char** argv) {
     const auto away = static_cast<std::uint32_t>(pick(pick(10) ? 4 : 300));
     return 100 * (sell ? center + 1 + away : center - away);
   };
-  for (int i = 0; i < 400'000; ++i) {
+  for (int i = 0; i < messages; ++i) {
     // Bursts, and pauses in between.
     time += pick(30) ? 100 + pick(300) : pick(5'000'000);
     if (pick(200) == 0) center = center + static_cast<std::uint32_t>(pick(5)) - 2;

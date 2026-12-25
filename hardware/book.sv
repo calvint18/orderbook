@@ -8,6 +8,9 @@
 //   outside are remembered but do not count towards the quote.
 // - A two-step bitmap finds the next best price when the best one empties.
 //
+// After a reset it empties its memories, which takes 8,192 cycles or 2^SETS if that
+// is more. Messages wait in the queue meanwhile.
+//
 // Anything it cannot represent sets `broken`, which stays set and must stop
 // trading: a full stash, an unknown order, an order number of 2^36 or more, or a
 // price between cents.
@@ -163,10 +166,11 @@ module book #(
 
   // --- One message, step by step ---
   typedef enum logic [4:0] {
-    Take, Read, Wait, Look, Pick, Match, Settle, Store, Level, Update,
+    Clear, Take, Read, Wait, Look, Pick, Match, Settle, Store, Level, Update,
     Group, Word, Bits, Some, Eight, First, Fetch, Quote
   } step_t;
   step_t step;
+  logic [(SETS > 13 ? SETS : 13) - 1:0] clearing;
   task_t now;
   logic        adding;     // a plain add, or the second half of a replace
   logic [19:0] amount;     // shares to add or remove
@@ -198,7 +202,7 @@ module book #(
   end
 
   always_ff @(posedge clock) begin
-    if (step == Update) levels[level_at] <= level_new;
+    if (step == Update || step == Clear) levels[level_at] <= level_new;
     level_data <= levels[level_at];
   end
 
@@ -240,6 +244,15 @@ module book #(
     end
 
     case (step)
+      Clear: begin
+        in_use[level_at[12:6]] <= '0;
+        level_at <= level_at + 1;
+        set_write <= set_write + 1;  // the smaller memory is emptied more than once
+        way_write <= '1;
+        clearing <= clearing + 1;
+        if (&clearing) step <= Take;
+      end
+
       Take: if (waiting) begin
         now <= head;
         out_time <= head.at;
@@ -398,7 +411,14 @@ module book #(
       if (written - taken == (QUEUE + 1)'(1 << QUEUE)) broken <= 1;
     end
     if (reset) begin
-      step <= Take;
+      step <= Clear;
+      clearing <= 0;
+      level_at <= 0;
+      level_new <= 0;
+      set_write <= 0;
+      entry_write <= '0;
+      way_write <= '1;
+      stash_write <= '0;
       written <= 0;
       taken <= 0;
       broken <= 0;

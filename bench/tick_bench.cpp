@@ -60,7 +60,7 @@ int main(int argc, char** argv) {
     std::cerr << "cannot open the files\n";
     return 1;
   }
-  const auto models = read_models(model_file);
+  const auto models = read_fill_models(model_file);
   std::vector<unsigned char> bytes;
   std::vector<std::size_t> messages;
   std::vector<std::pair<std::uint16_t, std::string>> names;
@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
   const auto answer = [](FastPath& path, const OrderMessage& m) {
     const auto reference = [&](std::size_t at) { return fast_itch::load<std::uint32_t>(&m.bytes[at]); };
     if (m.type() != 'O') path.closed(reference(1));
-    if (m.type() != 'X') path.accepted(reference(m.type() == 'O' ? 1 : 5));
+    if (m.type() != 'X') path.accepted(reference(m.type() == 'O' ? 1 : 5), 0);
   };
   std::uint64_t check = 0;
   // Without a clock around each message.
