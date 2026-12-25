@@ -105,7 +105,7 @@ void QuoteBacktest::after(const ItchEvent& event, const OrderBook& book) {
     if (mine.change) continue;  // one change at a time
     const std::int64_t held = side == Side::Buy ? position_ : -position_;
     std::optional<Price> wanted = side == Side::Buy ? bid_ : ask_;
-    if (held + settings_.size > settings_.max_position) wanted.reset();
+    if (!mine.allowed || held + settings_.size > settings_.max_position) wanted.reset();
     const std::optional<Price> current =
         mine.quote ? std::optional(mine.quote->price) : std::nullopt;
     if (wanted != current) mine.change = Change{event.time + settings_.latency, wanted};

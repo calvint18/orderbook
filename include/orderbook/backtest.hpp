@@ -47,6 +47,9 @@ class QuoteBacktest {
   void before(const ItchEvent& event, const OrderBook& book);
   // ... and after it.
   void after(const ItchEvent& event, const OrderBook& book);
+  // Whether to have an order on this side from now on, for a strategy with an
+  // opinion about the price. Call it before after(). Both sides start allowed.
+  void allow(Side side, bool allowed) { line(side).allowed = allowed; }
   // Closes the position at the given prices, if there is one.
   void finish();
 
@@ -69,6 +72,7 @@ class QuoteBacktest {
   struct Line {
     std::optional<Quote> quote;
     std::optional<Change> change;
+    bool allowed = true;
   };
   struct Fill {
     std::uint64_t time;

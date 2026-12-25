@@ -187,6 +187,106 @@ and then lost more than that as the price moved against it within a second. The
 shortcut counted 1.6 to 3.4 times as many shares. The simulated orders do not
 affect the market, which a real strategy's would.
 
+## Predict the price, and trade on it
+
+`Signals` turns the feed into 18 numbers for each stock: how lopsided the best
+prices are, which way orders and trades have been flowing, and how SPY and QQQ
+just moved. `research/train.py` finds weights for them, one set per stock
+(`research/models.txt`).
+
+```sh
+./build/signal_export day.itch signals/120825          # for each day
+python3 research/train.py signals --train 120825 ... --choose 121225 --test 121625 ... --out models.txt
+./build/signal_backtest day.itch models.txt 10         # 10 us of latency
+```
+
+The weights come from December 8 to 11, 2025, and the settings from December 12.
+December 16 to 18 were used once, for the numbers below, and nothing was changed
+afterwards.
+
+| | time ahead | movement explained | direction right |
+|---|---|---|---|
+| F | 30 s | 3.11% | 81% |
+| CSCO | 5 s | 1.95% | 64% |
+| AAPL | 2 s | 0.94% | 62% |
+| AMD | 10 s | 0.75% | 58% |
+| KO | 5 s | 0.48% | 64% |
+| INTC | 30 s | 0.38% | 56% |
+| QQQ | 1 s | 0.27% | 56% |
+| AMZN | 30 s | -0.02% | 51% |
+| SPY | 10 s | -0.26% | 49% |
+| MSFT | 30 s | -0.48% | 50% |
+
+"Direction right" counts the strongest tenth of the predictions, when the price
+moved at all. A tree model (LightGBM) was no better on December 12.
+
+So 7 of 10 stocks are predictable, a little. **It does not make money.** Ten
+stocks over the three test days, 100 shares an order, real queue positions,
+usual fees and rebates, 10 us of latency:
+
+| | shares traded | profit after fees |
+|---|---|---|
+| always quoting | 41.2 million | -$59,222 |
+| quoting when the prediction agrees | 0.66 million | -$4,188 |
+| buying and selling at once, strongest predictions only | 1.97 million | -$25,306 |
+
+The smaller loss comes from trading 98% less. For each share it was larger, 0.63
+against 0.14 cents. With swings of about $6,000 over these days, the
+-$4,188 cannot be told apart from zero, or from a small profit or loss.
+
+Being slow costs money. Always quoting on December 12 lost $24,772 at 1 us,
+$27,812 at 10 us, $32,831 at 100 us and $47,270 at 1 ms.
+
+## From market data to an order
+
+`FastPath` does everything in between: the book, the signals, the prediction, the
+strategy, the risk checks and the order message, laid out like Nasdaq's OUCH 5.0.
+`tick_bench <day.itch> <models.txt>` times each message of a
+real day. On the first 5.3 million messages of a 2019 day, on a shared cloud
+machine, an order was ready about 200 ns (median) after its message, and 600 ns
+at the 99th percentile. The slowest took 40 us. That is the time inside the
+program, without the network card.
+
+`RiskGate` sees every order before it leaves. It limits the size and value of an
+order, the position if everything open were filled, the total value, the distance
+from the market, the age of the quote and the orders per second. After too large a
+loss it stops all trading.
+
+Limits: the order layout was written from memory and never checked against a real
+exchange, and there is no login or network session.
+
+## The same in hardware
+
+`hardware/` is a chip design in SystemVerilog. Eight bytes of market data go in
+each cycle, as on a 10-gigabit link, and an order comes out. It keeps the book of
+one stock, trades on how lopsided the best prices are, and checks position,
+pace, trading hours and lost packets.
+
+```sh
+hardware/build.sh out && out/hardware_test day.itch SPY   # needs Verilator
+hardware/speed.sh out                                     # size and speed on a real chip
+```
+
+The test compares each quote and each order with a plain C++ version, then plays
+the day at its real pace. On the
+full day of December 18 everything matched, 59.9 million messages in each run:
+
+| | open orders | orders sent | last byte in to order out, median | 99% | longest wait for a quote |
+|---|---|---|---|---|---|
+| SPY | 967 | 93,897 | 16 cycles, 102 ns | 24 cycles, 154 ns | 2.0 us |
+| KO | 647 | 5,095 | 16 cycles, 102 ns | 28 cycles, 179 ns | 0.8 us |
+| AAPL | 56,549 | 12,242 | 16 cycles, 102 ns | 24 cycles, 154 ns | 7.5 us |
+
+Such a run takes about 25 minutes.
+
+`speed.sh` lays it out on a Lattice ECP5-85. It uses 8% of the logic and 37% of
+the memory. The best of three layouts reached 157 MHz, and a 10-gigabit
+link needs 156.25. AAPL needs a larger table (`build.sh out 15 8`), which needs a
+larger chip.
+
+Limits: it has only run in simulation, never on a chip. The network port, the
+exchange session and the 18-signal model are not in it.
+
 ## Design
 
 Each side is a sorted array of price levels, cut into blocks of up to 64, with
@@ -236,6 +336,13 @@ order flow slower.
 - `itch`: publishes a feed from the matching engine and checks that the replayed
   books match it after every event
 - `ladder`, `id_map`: the two containers against the standard library
+- `feed_book`: the fast feed-only book against `OrderBook`; give it a file to do the
+  same on a real day
+- `risk`: random orders and fills against a plain recount of every limit
+- `fast_path`: trades against the matching engine through the real message
+  formats, and both must agree on every share and cent
+- `hardware`: the chip design on a made-up day full of corner cases (needs
+  Verilator)
 - `market`: the auction check and the strategy test on small made-up feeds
 - `market_sim`: shares and money balance after every step of the bot market, and it
   reacts to news, missing market makers and halts as the page says

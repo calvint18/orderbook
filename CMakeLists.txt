@@ -23,7 +23,7 @@ if(ORDERBOOK_SANITIZE)
 endif()
 
 add_library(orderbook
-  src/backtest.cpp src/market_sim.cpp src/trading_day.cpp src/exchange.cpp src/itch.cpp src/itch_auction.cpp src/itch_match.cpp src/journal.cpp
+  src/backtest.cpp src/fast_path.cpp src/market_sim.cpp src/trading_day.cpp src/exchange.cpp src/itch.cpp src/itch_auction.cpp src/itch_match.cpp src/journal.cpp
   src/order_book.cpp)
 target_include_directories(orderbook PUBLIC include)
 
@@ -48,6 +48,12 @@ target_link_libraries(arena PRIVATE orderbook)
 add_executable(itch_stats src/itch_stats_main.cpp)
 target_link_libraries(itch_stats PRIVATE orderbook)
 
+add_executable(signal_export src/signal_export_main.cpp)
+target_link_libraries(signal_export PRIVATE orderbook)
+
+add_executable(signal_backtest src/signal_backtest_main.cpp)
+target_link_libraries(signal_backtest PRIVATE orderbook)
+
 add_executable(itch_filter src/itch_filter_main.cpp)
 target_link_libraries(itch_filter PRIVATE orderbook)
 
@@ -56,6 +62,9 @@ target_link_libraries(orderbook_server PRIVATE orderbook)
 
 add_executable(flow_bench bench/flow_bench.cpp)
 target_link_libraries(flow_bench PRIVATE orderbook)
+
+add_executable(tick_bench bench/tick_bench.cpp)
+target_link_libraries(tick_bench PRIVATE orderbook)
 
 add_executable(orderbook_bench bench/bench.cpp)
 target_link_libraries(orderbook_bench PRIVATE orderbook)
@@ -70,6 +79,12 @@ add_test(NAME unit COMMAND unit_tests)
 add_executable(id_map_test tests/id_map_test.cpp)
 target_link_libraries(id_map_test PRIVATE orderbook)
 add_test(NAME id_map COMMAND id_map_test)
+
+foreach(name feed_book risk fast_path)
+  add_executable(${name}_test tests/${name}_test.cpp)
+  target_link_libraries(${name}_test PRIVATE orderbook)
+  add_test(NAME ${name} COMMAND ${name}_test)
+endforeach()
 
 add_executable(ladder_test tests/ladder_test.cpp)
 target_link_libraries(ladder_test PRIVATE orderbook)
@@ -102,6 +117,16 @@ foreach(shard RANGE 3)
   math(EXPR first "${shard} * 25")
   add_test(NAME fuzz_${shard} COMMAND fuzz_test 25 ${first})
 endforeach()
+
+# The hardware design, on a made-up day, if Verilator is installed.
+find_program(VERILATOR verilator)
+if(VERILATOR)
+  add_executable(hardware_day tests/hardware_day.cpp)
+  target_link_libraries(hardware_day PRIVATE orderbook)
+  add_test(NAME hardware COMMAND sh -c "$<TARGET_FILE:hardware_day> hardware.itch && \
+    ${CMAKE_SOURCE_DIR}/hardware/build.sh ${CMAKE_BINARY_DIR}/hardware 8 2 && \
+    ./hardware/hardware_test hardware.itch TEST")
+endif()
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
