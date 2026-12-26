@@ -442,5 +442,6 @@ order flow slower.
 - `server`: client behaviour, and killing the server mid-stream without losing
   any acknowledged order (needs Python 3)
 - `cli`: a scripted session against expected output
+- `python3 -m pytest`: the tournament's own rules (needs pytest)
 
 The book is not thread-safe.
