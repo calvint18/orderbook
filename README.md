@@ -271,10 +271,21 @@ November 28, 2025 (a half day) and June 12, 2026, were run once:
 So the trades no longer lose more per share than always quoting; on all of these
 days they did better. **That is not proof that it makes money.** Over the
 December days it roughly broke even, one stock can swing by thousands of dollars
-in a day, and on June 12 always quoting earned more in total. Two good days
-can be luck. It would take months of unseen days to tell. Each fill is
-worth a little more than nothing after a second, but most of that is
-gone by the time the position is closed.
+in a day, and on June 12 always quoting earned more in total.
+
+Then came a test whose rules were committed before it ran: the same model and
+settings, once, on the 12 other full days on Nasdaq's public site.
+
+| 12 unseen days | shares traded | profit after fees | for each share |
+|---|---|---|---|
+| Always quoting | 58.2 million | -$161,556 | -0.277 cents |
+| Fill model | 2.2 million | -$1,566 | -0.071 cents |
+
+**It did not pass.** The average is -$131 a day, give or take $1,778 (two standard
+errors), which is zero as far as this can tell. The model avoids nearly all of the
+losses of always quoting, mostly by trading much less, but has not shown a profit.
+Ten of these days are from 2019 to 2021 and lost $11,008; the two from 2026 made
+$9,442, too few to say more. [Every day is here](research/unseen_days.md).
 
 ## From market data to an order
 
