@@ -6,7 +6,7 @@
 set -eu
 folder=$1 day=$2 symbol=$3 bit=${4:-4} messages=${5:-}
 root=$(cd "$(dirname "$0")/.." && pwd)
-verilator --cc --exe --build -j 4 -O3 --x-assign fast --x-initial fast -Wall -Wno-UNUSEDSIGNAL -Wno-DECLFILENAME \
+verilator --cc --exe --build --build-jobs 4 --verilate-jobs 1 -O3 --x-assign fast --x-initial fast -Wall -Wno-UNUSEDSIGNAL -Wno-DECLFILENAME \
   -GSETS=8 -GWAYS=2 -GBIT="$bit" --top-module board --Mdir "$folder" -o board_sim -CFLAGS "-std=c++20 -O2 -DBIT_CYCLES=$bit" \
   "$root/hardware/board.sv" "$root/hardware/tick_to_trade.sv" "$root/hardware/framer.sv" \
   "$root/hardware/book.sv" "$root/hardware/trader.sv" "$root/hardware/board_sim.cpp" > /dev/null
