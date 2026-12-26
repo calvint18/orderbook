@@ -7,6 +7,7 @@ create().then(engine => {
   const call = (name, result, ...values) => engine.ccall(name, result, values.map(() => 'number'), values);
   let wrong = 0, days = 0;
   for (const file of process.argv.slice(2)) {
+    if (file.endsWith('index.json')) continue;  // the list of tournaments
     for (const day of JSON.parse(fs.readFileSync(file)).days) {
       const market = call('day_new', 'number', day.seed);
       let step = 0;
