@@ -3,8 +3,8 @@ that the unit test or the random test fails. Needs Python 3 and a C++ compiler.
 
     python3 tests/deliberate_bugs.py [number of compilers at a time]
 
-Real Nasdaq data does not cover these rules, so this is the evidence that the
-tests would notice a mistake in them.
+Real Nasdaq data does not cover these rules, so the tests are all there is. These
+bugs are a sample: they show what the tests notice, not that they notice everything.
 """
 import concurrent.futures
 import os
@@ -47,6 +47,14 @@ BUGS = [
     ("stop: the id of a waiting stop can be used twice", CPP,
      "return index_.find(id) != kNone || (!stop_index_.empty() && stop_index_.contains(id));",
      "return index_.find(id) != kNone;"),
+    ("stop: a waiting stop has no owner", CPP,
+     "return (side == Side::Buy ? buy_stops_ : sell_stops_).at(key).trader;", "return 0;"),
+    ("stop: the stop price is cut to 32 bits", CPP,
+     "StopKey key{order.stop_price,", "StopKey key{static_cast<std::int32_t>(order.stop_price),"),
+    ("stop: a saved book may use an id twice", CPP,
+     "order.quantity == 0 || book.exists(order.id)) {", "order.quantity == 0) {"),
+    ("stop: a saved book may have another order waiting", CPP,
+     "if (!is_stop(order) || order.quantity == 0 ||", "if (order.quantity == 0 ||"),
     ("iceberg: a new slice keeps its place in the queue", CPP,
      "    order.hidden -= order.quantity;\n    insert_before(slot, kNone);",
      "    order.hidden -= order.quantity;\n    insert_before(slot, levels_[order.level].head);"),
@@ -57,9 +65,17 @@ BUGS = [
     ("iceberg: a smaller size leaves the old hidden total on the level", CPP,
      "    levels_[order.level].hidden -= from_hidden;\n", "\n"),
     ("iceberg: the largest allowed number of slices is refused", CPP,
-     "quantity / display <= kMaxIcebergSlices", "quantity / display < kMaxIcebergSlices"),
+     "quantity <= TotalQuantity{display} * kMaxIcebergSlices", "quantity < TotalQuantity{display} * kMaxIcebergSlices"),
     ("iceberg: one slice too many is allowed", CPP,
-     "quantity / display <= kMaxIcebergSlices", "quantity / display <= kMaxIcebergSlices + 1"),
+     "quantity <= TotalQuantity{display} * kMaxIcebergSlices", "quantity <= TotalQuantity{display} * (kMaxIcebergSlices + 1)"),
+    ("iceberg: a last, partial slice does not count", CPP,
+     "quantity <= TotalQuantity{display} * kMaxIcebergSlices", "quantity / display <= kMaxIcebergSlices"),
+    ("iceberg: the limit on slices overflows", CPP,
+     "quantity <= TotalQuantity{display} * kMaxIcebergSlices", "quantity <= display * kMaxIcebergSlices"),
+    ("iceberg: restore() allows any number of slices", CPP,
+     "  if (!valid_display(order.display, order.quantity)) return Status::InvalidDisplay;\n", "\n"),
+    ("iceberg: a saved book may show more than the display size", CPP,
+     "displayed <= most &&", ""),
     ("iceberg: a change of price shows the whole order", CPP,
      "  replacement.display = order.display;\n", "\n"),
     ("iceberg: a reloaded book forgets what a level hides", CPP,
@@ -71,7 +87,7 @@ BUGS = [
     ("FOK: hidden shares do not count for a named trader", CPP,
      "      available += hidden;\n", "\n"),
     ("FOK: hidden shares count before a trader's own order is met", CPP,
-     "available += pool_[slot].quantity;", "available += pool_[slot].quantity + pool_[slot].hidden;"),
+     "hidden += pool_[slot].hidden;", "available += pool_[slot].hidden;"),
     ("FOK: shares beyond the limit price count", CPP,
      "if (!crosses(order, ref.price)) return false;", ""),
     ("FOK: a trader's own shares count", CPP,
@@ -80,6 +96,12 @@ BUGS = [
      "return false;  // matching would stop here", ""),
     ("FOK: a level with more than 2^32 shares overflows", CPP,
      "  TotalQuantity available = 0;", "  Quantity available = 0;"),
+    ("FOK: hidden shares at a level overflow", HPP,
+     "TotalQuantity hidden = 0;", "Quantity hidden = 0;"),
+    ("FOK: hidden shares overflow for a named trader", CPP,
+     "      TotalQuantity hidden = 0;", "      Quantity hidden = 0;"),
+    ("self-trade: only 16 bits of the trader count", CPP,
+     "taker.trader == maker;", "static_cast<std::uint16_t>(taker.trader) == static_cast<std::uint16_t>(maker);"),
     ("self-trade: two anonymous orders count as one trader", CPP,
      "return taker.trader != 0 && taker.trader == maker;", "return taker.trader == maker;"),
     ("self-trade: cancels the wrong one of the two", CPP,
@@ -128,10 +150,11 @@ def noticed_by(folder, bug=None, ready=None):
         if linked.returncode:
             raise SystemExit(linked.stderr)
         try:
-            if run([str(folder / name), *arguments], timeout=120).returncode:
-                failed.append(name)
+            code = run([str(folder / name), *arguments], timeout=120).returncode
+            if code:  # a CHECK that fails exits with 1
+                failed.append(name if code == 1 else f"{name} crashed")
         except subprocess.TimeoutExpired:
-            failed.append(f"{name} (never ends)")
+            failed.append(f"{name} never ended")
     return failed
 
 

@@ -156,8 +156,8 @@ What this does and does not show:
 - Only 9:31 to 15:59 is covered. Trading halts are left out, and so are fills reported at another price (93,163 and 415,196).
 - Hidden orders are not in the feed's book. Stops, icebergs, FOK and self-trade
   prevention are covered only by the unit and random tests. To show that those
-  would notice a mistake, `tests/deliberate_bugs.py` puts 35 bugs into these rules,
-  one at a time, and checks that a test fails for each.
+  notice mistakes, `tests/deliberate_bugs.py` puts 46 bugs into these rules, one at
+  a time, and checks that a test fails for each.
 
 ### Auctions
 

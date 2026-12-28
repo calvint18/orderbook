@@ -1,4 +1,6 @@
 #include <limits>
+#include <stdexcept>
+#include <vector>
 
 #include "check.hpp"
 #include "orderbook/order_book.hpp"
@@ -320,6 +322,34 @@ static void iceberg_display_limits() {
   CHECK(b.add(iceberg(1, 1000, 1)).ok());
   CHECK(b.modify(1, 100, 5000).status == Status::InvalidDisplay);
   CHECK(b.find(1)->quantity == 1000);
+  CHECK(b.add(iceberg(2, 10'000, 10)).ok());
+  CHECK(b.add(iceberg(3, 10'001, 10)).status == Status::InvalidDisplay);  // the last share is a slice too
+  CHECK(b.add(iceberg(3, 4'000'000'000, 5'000'000)).ok());  // the limit is above 2^32 here
+  CHECK(b.restore(iceberg(4, 5000, 1)) == Status::InvalidDisplay);
+}
+
+static bool loads(std::vector<SavedOrder> resting, std::vector<NewOrder> waiting) {
+  try {
+    OrderBook::load(resting, waiting, {});
+    return true;
+  } catch (const std::invalid_argument&) {
+    return false;
+  }
+}
+
+static void load_refuses_impossible_books() {
+  const NewOrder resting = iceberg(1, 20, 5);
+  NewOrder stop;
+  stop.id = 2;
+  stop.type = Stop;
+  stop.quantity = 1;
+  CHECK(loads({{resting, 5}}, {stop}));
+  CHECK(!loads({{resting, 10}}, {}));  // shows more than its display size
+  CHECK(!loads({}, {stop, stop}));
+  stop.id = 1;
+  CHECK(!loads({{resting, 5}}, {stop}));
+  stop.type = Limit;
+  CHECK(!loads({}, {stop}));
 }
 
 static void copies_are_independent() {
@@ -436,6 +466,42 @@ static void extreme_values() {
   CHECK(b.add(5, Buy, Market, 0, qmax).filled == qmax);
 }
 
+static void large_values_are_not_cut_short() {
+  for (const TraderId trader : {0u, 7u}) {  // FOK counts hidden shares in two ways
+    OrderBook b;
+    b.add(iceberg(1, 4'000'000'000, 4'000'000));
+    b.add(iceberg(2, 4'000'000'000, 4'000'000));
+    NewOrder fok;
+    fok.id = 3;
+    fok.type = FOK;
+    fok.price = 100;
+    fok.quantity = 4'000'000'000;
+    fok.trader = trader;
+    CHECK(b.add(fok).filled == fok.quantity);
+  }
+  OrderBook b;
+  const Price far = Price{1} << 33;
+  NewOrder order;
+  order.id = 1;
+  order.type = Stop;
+  order.stop_price = far;
+  order.quantity = 1;
+  CHECK(b.add(order).waiting);
+  order = {};
+  order.id = 2;
+  order.side = Sell;
+  order.price = 5;
+  order.quantity = 1;
+  order.trader = 1;
+  b.add(order);
+  order.id = 3;
+  order.side = Buy;
+  order.trader = 1 + (1 << 16);
+  const Result r = b.add(order);
+  CHECK(r.filled == 1 && r.cancelled.empty());  // not the same trader
+  CHECK(r.triggered.empty());                   // and far from the stop price
+}
+
 int main() {
   rests_and_reports_depth();
   price_then_time_priority();
@@ -460,6 +526,7 @@ int main() {
   iceberg_shows_one_slice_at_a_time();
   iceberg_reduces_hidden_part_first();
   iceberg_display_limits();
+  load_refuses_impossible_books();
   copies_are_independent();
   restored_orders_queue_by_id();
   auction_trades_at_one_price();
@@ -468,5 +535,6 @@ int main() {
   moved_from_book_is_usable();
   levels_stay_sorted();
   extreme_values();
-  std::cout << "31 unit tests passed\n";
+  large_values_are_not_cut_short();
+  std::cout << "33 unit tests passed\n";
 }
