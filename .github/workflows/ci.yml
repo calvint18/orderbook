@@ -2,6 +2,9 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 1'  # Mondays, for the Mac
 
 permissions:
   contents: read
@@ -30,7 +33,9 @@ jobs:
   # The one command for a laptop, on a real Mac. Its times say little: the
   # machine is shared.
   mac:
-    if: github.event_name == 'pull_request'  # once for each change: Macs are scarce
+    # Not for each change: GitHub often has no Mac free and cancels the job, and
+    # auto-merge counts that as a failed check.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
