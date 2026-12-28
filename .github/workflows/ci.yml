@@ -30,6 +30,7 @@ jobs:
   # The one command for a laptop, on a real Mac. Its times say little: the
   # machine is shared.
   mac:
+    if: github.event_name == 'pull_request'  # once for each change: Macs are scarce
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
