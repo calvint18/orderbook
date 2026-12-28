@@ -1,11 +1,12 @@
 #!/bin/sh
 # Builds a Release version, runs every test this computer can run, then runs
 # orderbook_bench five times and prints the median and the full range.
-#   scripts/laptop_bench.sh [build folder]
+# Everything goes into build-laptop, which starts from fresh settings each time.
 # Plug a laptop in and close other programs first.
 set -eu
 cd "$(dirname "$0")/.."
-build=${1:-build-laptop}
+build="build-laptop"
+unset CXXFLAGS LDFLAGS
 runs=5
 
 for tool in cmake ctest c++; do
@@ -15,8 +16,9 @@ for tool in cmake ctest c++; do
 done
 
 mkdir -p "$build"
+rm -f "$build/CMakeCache.txt" "$build/result.txt" "$build"/run.*
 echo "Building in $build (output in $build/build.log)"
-if ! { cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DORDERBOOK_SANITIZE=OFF &&
+if ! { cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release &&
        cmake --build "$build" -j4; } > "$build/build.log" 2>&1; then
   tail -40 "$build/build.log" >&2
   exit 1
@@ -28,7 +30,6 @@ if ! ctest --test-dir "$build" -j4 --output-on-failure > "$build/tests.log" 2>&1
   exit 1
 fi
 
-rm -f "$build"/run.*
 i=1
 while [ $i -le $runs ]; do
   echo "Benchmark $i of $runs"
@@ -42,16 +43,17 @@ else
   machine=$(sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo | head -1)
 fi
 compiler=$(sed -n 's/^CMAKE_CXX_COMPILER:[A-Z]*=//p' "$build/CMakeCache.txt")
+version=$("$compiler" --version)
 commit=$(git rev-parse --short HEAD 2> /dev/null || echo unknown)
 [ -z "$(git status --porcelain 2> /dev/null)" ] || commit="$commit plus uncommitted changes"
 
 {
   echo
   echo "Machine:  ${machine:-unknown}, $(uname -sm)"
-  echo "Compiler: $("$compiler" --version | head -1), Release"
+  echo "Compiler: $(echo "$version" | head -1), Release"
   echo "Commit:   $commit"
   echo "Date:     $(date +%Y-%m-%d)"
-  grep 'tests passed' "$build/tests.log"
+  echo "Tests:    $(grep -c 'Test *#.* Passed ' "$build/tests.log") passed, none failed"
   # Tests that skipped themselves, and those that were never set up.
   sed -n 's/^.*Test *#[0-9]*: \([a-z_0-9]*\) .*Skipped.*/Not run here: \1/p' "$build/tests.log"
   sed -n 's/^-- \(Not run here: .*\)/\1/p' "$build/build.log"
@@ -78,20 +80,24 @@ commit=$(git rev-parse --short HEAD 2> /dev/null || echo unknown)
       for (i = 1; i < NF; ++i) if ($i ~ /^p[0-9.]+$/) { add($i, $(i + 1)); widen($i, $(i + 1), $(i + 1)) }
     }
     /^\(checksum/ { if (checksum != "" && checksum != $2) different = 1; checksum = $2 }
-    /^clock/ { for (i = 1; i < NF; ++i) if ($(i + 1) == "ns," && (step == "" || $i + 0 < step)) step = $i + 0 }
+    /^clock/ { for (i = 1; i < NF; ++i) if ($(i + 1) == "ns" && (step == "" || $i + 0 < step)) step = $i + 0 }
     /^warning/ && !seen[$0]++ { notes = notes $0 "\n" }
     END {
-      if (names != 8 || different) { print "the benchmark output is not as expected" > "/dev/stderr"; exit 1 }
+      if (names != 8 || different || checksum == "" || step == "") { print "the benchmark output is not as expected" > "/dev/stderr"; exit 1 }
       print "ns for each operation     median   lowest - highest"
       for (i = 1; i <= names; ++i) {
         if (count[order[i]] != runs) { print "a run is incomplete" > "/dev/stderr"; exit 1 }
         label = order[i] ~ /^p/ ? "mixed, one by one, " order[i] : order[i]
         printf "%-24s %7.1f   %.1f - %.1f\n", label, median(order[i]), lowest[order[i]], highest[order[i]]
       }
-      printf "\n%sReading the clock takes, or steps by, at least %d ns, which the p50 to p99.9 lines include.\n", notes, step
+      print "\nThe first five are averages over a whole pass: the median of " runs " runs, and the range of"
+      print "all their passes. The others time each operation alone, so they include reading the"
+      print "clock and are only good to about " step " ns. Quote the first five."
+      printf "%s", notes
       printf "Checksum %s: the same number means the same orders and results.\n", substr(checksum, 1, length(checksum) - 1)
     }' runs=$runs "$build"/run.*
-} > "$build/result.txt"
+} > "$build/result.new"
+mv "$build/result.new" "$build/result.txt"
 cat "$build/result.txt"
 echo
 echo "Saved in $build/result.txt"

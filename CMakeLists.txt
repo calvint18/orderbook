@@ -173,7 +173,7 @@ if(Python3_FOUND)
     ${CMAKE_SOURCE_DIR}/tests/power_test.py $<TARGET_FILE:orderbook_cli>)
   set_tests_properties(power PROPERTIES SKIP_RETURN_CODE 77)
 else()
-  message(STATUS "Not run here: server, tournament, power (they need Python 3)")
+  message(STATUS "Not run here: tournament, power, and on Linux server (they need Python 3)")
 endif()
 
 add_test(NAME cli COMMAND ${CMAKE_COMMAND}

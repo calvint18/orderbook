@@ -412,7 +412,8 @@ the end of the queue.
 
 ### Benchmarks
 
-`orderbook_bench` uses generated orders, the same ones on every machine. `flow_bench` replays real order flow:
+`orderbook_bench` uses generated orders, the same ones on every machine.
+Numbers from before December 28, 2026 used other orders and do not compare. `flow_bench` replays real order flow:
 
 ```sh
 gunzip -c day.gz | ./build/itch_match - --record flow.bin SPY AAPL

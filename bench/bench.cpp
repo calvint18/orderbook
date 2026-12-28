@@ -1,5 +1,5 @@
 // Times each kind of operation separately on pre-generated input. Every
-// scenario runs several times on one pinned core, after an untimed warm-up,
+// scenario runs several times (on Linux on one pinned core), after an untimed warm-up,
 // and reports the median with the full range so that noise is visible.
 #include <algorithm>
 #include <chrono>
@@ -14,6 +14,7 @@
 #endif
 
 #include "orderbook/order_book.hpp"
+#include "orderbook/same_math.hpp"
 
 using namespace orderbook;
 using Clock = std::chrono::steady_clock;
@@ -64,16 +65,16 @@ void report(const char* name, const std::vector<Op>& setup, const std::vector<Op
             << runs.front() << " - " << runs.back() << "]\n";
 }
 
-// The library's shuffle and normal_distribution differ between compilers, so
-// these make the same orders, and the same checksum, on every machine.
+// The library's shuffle, normal_distribution, log and cos differ between
+// systems, so these make the same orders, and the same checksum, on every machine.
 void shuffle(std::vector<Op>& ops, std::mt19937_64& rng) {
   for (std::size_t i = ops.size(); i > 1; --i) std::swap(ops[i - 1], ops[rng() % i]);
 }
 
 double normal(std::mt19937_64& rng) {  // Box-Muller
   const auto uniform = [&] { return static_cast<double>(rng() >> 11) * 0x1p-53; };
-  const double radius = std::sqrt(-2 * std::log(1 - uniform()));
-  return radius * std::cos(6.283185307179586 * uniform());
+  const double radius = std::sqrt(-2 * same_math::log(1 - uniform()));
+  return radius * same_math::cos_turn(uniform());
 }
 
 std::vector<Op> mixed_flow(std::mt19937_64& rng) {

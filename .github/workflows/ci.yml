@@ -35,5 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: scripts/laptop_bench.sh
+      - name: No compiler warnings
+        run: if grep 'warning:' build-laptop/build.log; then exit 1; fi
       - name: Longer random test with new seeds
         run: ./build-laptop/fuzz_test 100 ${{ github.run_number }}000
