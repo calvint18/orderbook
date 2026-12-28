@@ -16,6 +16,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <sstream>
 
 #include "orderbook/backtest.hpp"
 #include "orderbook/fast_path.hpp"

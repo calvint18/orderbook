@@ -26,3 +26,14 @@ jobs:
       - run: ctest --test-dir build -j4 --output-on-failure
       - name: Longer random test with new seeds
         run: ./build/fuzz_test 100 ${{ github.run_number }}000
+
+  # The one command for a laptop, on a real Mac. Its times say little: the
+  # machine is shared.
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/laptop_bench.sh
+      - name: Longer random test with new seeds
+        run: ./build-laptop/fuzz_test 100 ${{ github.run_number }}000

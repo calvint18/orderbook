@@ -13,6 +13,13 @@ option(ORDERBOOK_WERROR "Treat warnings as errors" OFF)
 if(ORDERBOOK_WERROR)
   add_compile_options(-Werror)
 endif()
+# The programs that use the network are only tested on Linux.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(network_default ON)
+else()
+  set(network_default OFF)
+endif()
+option(ORDERBOOK_NETWORK "Build the server, the trader and their tests" ${network_default})
 add_compile_options(-Wall -Wextra -Wpedantic -Wshadow -Wconversion)
 # Simulated days must come out the same on every machine, so never fuse a
 # multiplication and an addition into one rounding.
@@ -57,17 +64,21 @@ target_link_libraries(signal_backtest PRIVATE orderbook)
 add_executable(queue_backtest src/queue_backtest_main.cpp)
 target_link_libraries(queue_backtest PRIVATE orderbook)
 
-add_executable(practice_exchange src/practice_exchange_main.cpp)
-target_link_libraries(practice_exchange PRIVATE orderbook)
-
-add_executable(trader src/trader_main.cpp)
-target_link_libraries(trader PRIVATE orderbook)
-
 add_executable(itch_filter src/itch_filter_main.cpp)
 target_link_libraries(itch_filter PRIVATE orderbook)
 
-add_executable(orderbook_server src/server.cpp)
-target_link_libraries(orderbook_server PRIVATE orderbook)
+if(ORDERBOOK_NETWORK)
+  add_executable(orderbook_server src/server.cpp)
+  target_link_libraries(orderbook_server PRIVATE orderbook)
+
+  add_executable(practice_exchange src/practice_exchange_main.cpp)
+  target_link_libraries(practice_exchange PRIVATE orderbook)
+
+  add_executable(trader src/trader_main.cpp)
+  target_link_libraries(trader PRIVATE orderbook)
+
+  add_executable(server_bench bench/server_bench.cpp)
+endif()
 
 add_executable(flow_bench bench/flow_bench.cpp)
 target_link_libraries(flow_bench PRIVATE orderbook)
@@ -77,8 +88,6 @@ target_link_libraries(tick_bench PRIVATE orderbook)
 
 add_executable(orderbook_bench bench/bench.cpp)
 target_link_libraries(orderbook_bench PRIVATE orderbook)
-
-add_executable(server_bench bench/server_bench.cpp)
 
 enable_testing()
 add_executable(unit_tests tests/unit_tests.cpp)
@@ -141,20 +150,30 @@ if(VERILATOR)
   # The version for a real board, with every bit on its serial line.
   add_test(NAME board COMMAND sh -c "$<TARGET_FILE:hardware_day> board.itch 20000 34260 && \
     ${CMAKE_SOURCE_DIR}/hardware/board_test.sh ${CMAKE_BINARY_DIR}/board board.itch TEST")
+else()
+  message(STATUS "Not run here: hardware_8, hardware_14, board (they need Verilator)")
 endif()
 
 # The exchange and the trader as two programs, over a network that loses packets.
-add_test(NAME live COMMAND ${CMAKE_SOURCE_DIR}/tests/live_test.sh $<TARGET_FILE_DIR:trader>)
+if(ORDERBOOK_NETWORK)
+  add_test(NAME live COMMAND ${CMAKE_SOURCE_DIR}/tests/live_test.sh $<TARGET_FILE_DIR:trader>)
+else()
+  message(STATUS "Not run here: live, server (the network programs are only tested on Linux)")
+endif()
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
-  add_test(NAME server COMMAND Python3::Interpreter
-    ${CMAKE_SOURCE_DIR}/tests/server_test.py $<TARGET_FILE:orderbook_server>)
+  if(ORDERBOOK_NETWORK)
+    add_test(NAME server COMMAND Python3::Interpreter
+      ${CMAKE_SOURCE_DIR}/tests/server_test.py $<TARGET_FILE:orderbook_server>)
+  endif()
   add_test(NAME tournament COMMAND Python3::Interpreter
     ${CMAKE_SOURCE_DIR}/tests/tournament_test.py $<TARGET_FILE:arena>)
   add_test(NAME power COMMAND Python3::Interpreter
     ${CMAKE_SOURCE_DIR}/tests/power_test.py $<TARGET_FILE:orderbook_cli>)
   set_tests_properties(power PROPERTIES SKIP_RETURN_CODE 77)
+else()
+  message(STATUS "Not run here: server, tournament, power (they need Python 3)")
 endif()
 
 add_test(NAME cli COMMAND ${CMAKE_COMMAND}

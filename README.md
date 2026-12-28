@@ -21,6 +21,11 @@ ctest --test-dir build -j4 --output-on-failure
 ./build/orderbook_bench
 ```
 
+`scripts/laptop_bench.sh` does all of this in one go, on Linux or a Mac: it builds,
+runs the tests, runs the benchmark five times, and prints the machine, the compiler,
+and the median and range of each operation. On a Mac it leaves out the server and
+the trader, which are only tested on Linux, and names the tests it did not run.
+
 Add `-DORDERBOOK_SANITIZE=ON` to build with ASan and UBSan.
 
 ## Try it
@@ -407,7 +412,7 @@ the end of the queue.
 
 ### Benchmarks
 
-`orderbook_bench` uses generated orders. `flow_bench` replays real order flow:
+`orderbook_bench` uses generated orders, the same ones on every machine. `flow_bench` replays real order flow:
 
 ```sh
 gunzip -c day.gz | ./build/itch_match - --record flow.bin SPY AAPL

@@ -3,9 +3,11 @@
 // and reports the median with the full range so that noise is visible.
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <random>
+#include <utility>
 #include <vector>
 #ifdef __linux__
 #include <sched.h>
@@ -62,8 +64,19 @@ void report(const char* name, const std::vector<Op>& setup, const std::vector<Op
             << runs.front() << " - " << runs.back() << "]\n";
 }
 
+// The library's shuffle and normal_distribution differ between compilers, so
+// these make the same orders, and the same checksum, on every machine.
+void shuffle(std::vector<Op>& ops, std::mt19937_64& rng) {
+  for (std::size_t i = ops.size(); i > 1; --i) std::swap(ops[i - 1], ops[rng() % i]);
+}
+
+double normal(std::mt19937_64& rng) {  // Box-Muller
+  const auto uniform = [&] { return static_cast<double>(rng() >> 11) * 0x1p-53; };
+  const double radius = std::sqrt(-2 * std::log(1 - uniform()));
+  return radius * std::cos(6.283185307179586 * uniform());
+}
+
 std::vector<Op> mixed_flow(std::mt19937_64& rng) {
-  std::normal_distribution<double> offset(0, 20);
   std::vector<Op> ops;
   OrderId next = 1;
   while (ops.size() < kMixed) {
@@ -73,11 +86,23 @@ std::vector<Op> mixed_flow(std::mt19937_64& rng) {
     } else {
       const Side side = rng() % 2 ? Side::Buy : Side::Sell;
       const Price mid = side == Side::Buy ? 9'985 : 10'015;
-      ops.push_back({false, next++, side, mid + static_cast<Price>(offset(rng)),
+      ops.push_back({false, next++, side, mid + static_cast<Price>(20 * normal(rng)),
                      static_cast<Quantity>(1 + rng() % 100)});
     }
   }
   return ops;
+}
+
+// Single operations take about as long as reading the clock, and some clocks
+// move in coarse steps, so show the smallest difference that it can.
+void clock_step() {
+  auto smallest = std::chrono::nanoseconds::max();
+  for (int i = 0; i < 100'000; ++i) {
+    const auto start = Clock::now();
+    const auto passed = std::chrono::nanoseconds(Clock::now() - start);
+    if (passed.count() > 0) smallest = std::min(smallest, passed);
+  }
+  std::cout << "clock: a reading takes, or steps by, at least " << smallest.count() << " ns\n";
 }
 
 void latency(const std::vector<Op>& ops) {
@@ -104,6 +129,8 @@ int main() {
   CPU_ZERO(&cpus);
   CPU_SET(sched_getcpu(), &cpus);
   if (sched_setaffinity(0, sizeof cpus, &cpus) != 0) std::cout << "warning: not pinned\n";
+#else
+  std::cout << "warning: not pinned to one core, which this system does not offer\n";
 #endif
   std::mt19937_64 rng(42);
 
@@ -115,7 +142,7 @@ int main() {
                     buy ? 10'000 - distance : 10'001 + distance, 10});
     cancels.push_back({true, id, Side::Buy, 0, 0});
   }
-  std::shuffle(cancels.begin(), cancels.end(), rng);
+  shuffle(cancels, rng);
   std::vector<Op> asks = adds;
   for (Op& op : asks) {
     if (op.side == Side::Buy) op.price = 20'001 - op.price;
@@ -130,5 +157,6 @@ int main() {
   const std::vector<Op> mixed = mixed_flow(rng);
   report("mixed", {}, mixed);
   latency(mixed);
+  clock_step();
   std::cout << "(checksum " << sink << ")\n";
 }
