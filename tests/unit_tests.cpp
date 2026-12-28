@@ -313,6 +313,7 @@ static void iceberg_reduces_hidden_part_first() {
 static void iceberg_display_limits() {
   OrderBook b;
   CHECK(b.add(iceberg(1, 5000, 1)).status == Status::InvalidDisplay);
+  CHECK(b.add(iceberg(1, 1001, 1)).status == Status::InvalidDisplay);
   NewOrder market = iceberg(1, 10, 5);
   market.type = Market;
   CHECK(b.add(market).status == Status::InvalidDisplay);
@@ -428,6 +429,8 @@ static void extreme_values() {
   b.add(1, Sell, Limit, pmax, qmax);
   b.add(2, Sell, Limit, pmax, qmax);
   CHECK(b.depth(Sell)[0].quantity == 2ull * qmax);  // no 32-bit wraparound
+  CHECK(b.add(3, Buy, FOK, pmax, qmax).filled == qmax);  // nor when FOK adds up shares
+  b.add(1, Sell, Limit, pmax, qmax);
   b.add(3, Buy, Limit, pmin, 1);
   CHECK(b.add(4, Sell, Market, 0, 1).trades.front().price == pmin);
   CHECK(b.add(5, Buy, Market, 0, qmax).filled == qmax);
