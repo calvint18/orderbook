@@ -170,8 +170,9 @@ the orders that were visible on the book.
 
 Of the 23 that differ, the 8 after a halt fit one cause: while short sales were
 restricted, Nasdaq kept some sell orders out. Without those, all 109 match. One
-closing auction probably differs because of a choice in the check itself. The other 14
-are not explained: a newer order traded ahead of an older one at the same price.
+closing auction probably differs because of a choice in the check itself. In the
+other 14 a newer order traded ahead of an older one at the same price. It probably
+had a better limit than the one shown, but the feed cannot prove that.
 [Each one is listed here](docs/AUCTIONS.md). Visible orders traded in 3,615 of the
 14,349 auctions; the others can only show that no visible order should have. The
 feed does not show orders sent only for an auction, so their total is taken from

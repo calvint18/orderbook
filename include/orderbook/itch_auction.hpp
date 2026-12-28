@@ -39,9 +39,9 @@ std::optional<ItchAuction> decode_auction(std::span<const unsigned char> bytes);
 // tick worse than its limit. If one traded at a price that its displayed price
 // does not allow, its real limit was at least that, and it is moved there.
 //
-// While a stock's short sales are restricted (a 'Y' message), Nasdaq keeps some
-// sell orders out of the auction after a halt and deletes them right afterwards.
-// The feed does not say which sales are short. So the plain comparison counts
+// While a stock's short sales are restricted (a 'Y' message), some sell orders are
+// kept out of the auction after a halt and deleted right afterwards. The feed does
+// not say which sales are short. So the plain comparison counts
 // these as differences, and a second one is made without them. That does not
 // apply to a closing auction, after which many unfilled orders expire anyway.
 class ItchAuctionCheck {

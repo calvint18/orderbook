@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -48,6 +49,11 @@ Held hold(OrderBook book, const ItchAuction& auction, const std::uint64_t (&visi
     if (trade.taker <= next) out.filled[trade.taker] += trade.quantity;
   }
   return out;
+}
+
+Quantity shares_of(const Fills& fills, OrderId id) {
+  const auto found = fills.find(id);
+  return found == fills.end() ? 0 : found->second;
 }
 
 bool matches(const Held& held, const ItchAuction& auction, const Fills& filled) {
@@ -140,23 +146,37 @@ void ItchAuctionCheck::check(Pending& pending) {
 
   bool same_without = same;
   if (auction.type == 'H' && pending.restricted) {
+    // Leaving orders out changes who should have traded, so look again until
+    // there are no more of them.
     OrderBook book = pending.book;
-    for (const SavedOrder& saved : pending.book.resting_orders()) {
-      NewOrder order = saved.order;
-      const auto filled = pending.filled.find(order.id);
-      const Quantity traded = filled == pending.filled.end() ? 0 : filled->second;
-      const auto deleted = pending.deleted.find(order.id);
-      if (order.side == Side::Buy || order.price > auction.price || traded == order.quantity ||
-          deleted == pending.deleted.end() || deleted->second > auction.time + kWithheld) {
-        continue;
+    Held now = held;
+    std::set<OrderId> withheld;
+    std::size_t before = 0;
+    do {
+      before = withheld.size();
+      for (const SavedOrder& saved : pending.book.resting_orders()) {
+        NewOrder order = saved.order;
+        const auto deleted = pending.deleted.find(order.id);
+        if (order.side == Side::Buy || order.price > auction.price ||
+            deleted == pending.deleted.end() || deleted->second > auction.time + kWithheld) {
+          continue;
+        }
+        // At the auction price itself, having to wait is normal, unless its place
+        // in the queue would have given the order more.
+        const Quantity traded = shares_of(pending.filled, order.id);
+        if (order.price == auction.price && shares_of(now.filled, order.id) <= traded) continue;
+        if (!withheld.insert(order.id).second) continue;
+        book.cancel(order.id);
+        if (traded == 0) continue;
+        // It did trade, so it stays, but at the auction price and not ahead of
+        // better ones. Of the auctions checked so far, only one needs this.
+        order.price = auction.price;
+        book.restore(order);
       }
-      ++s.withheld;
-      book.cancel(order.id);
-      if (traded == 0) continue;
-      order.price = auction.price;  // it did trade, but not ahead of better prices
-      book.restore(order);
-    }
-    same_without = matches(hold(std::move(book), auction, visible), auction, pending.filled);
+      now = hold(book, auction, visible);
+    } while (withheld.size() > before);
+    s.withheld += withheld.size();
+    same_without = matches(now, auction, pending.filled);
   }
 
   ++s.auctions;
