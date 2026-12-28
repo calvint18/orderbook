@@ -119,9 +119,11 @@ struct AuctionFeed {
     send(header('C', 9) + number(id, 8) + number(shares, 4) + number(1, 8) + 'N' +
          number(static_cast<std::uint64_t>(price), 4));
   }
-  void auction(std::uint64_t shares, Price price) {
+  void remove(OrderId id, std::uint64_t time) { send(header('D', time) + number(id, 8)); }
+  void restrict_short_sales(char action) { send(header('Y', 6) + "TEST    " + action); }
+  void auction(std::uint64_t shares, Price price, char type = 'O') {
     const std::string p = number(static_cast<std::uint64_t>(price), 4);
-    send(header('Q', 9) + number(shares, 8) + "TEST    " + p + number(2, 8) + 'O');
+    send(header('Q', 9) + number(shares, 8) + "TEST    " + p + number(2, 8) + type);
   }
   ItchAuctionCheck check;
 };
@@ -144,6 +146,31 @@ void compares_auctions() {
   }
 }
 
+// Two buys and a cheap sell, but Nasdaq trades only the first buy and deletes the
+// sell. That is explained by a restriction on short sales, and by nothing else.
+void leaves_out_withheld_short_sales() {
+  enum Case { Withheld, PartlyFilled, NotRestricted, DeletedLate, ABuy, NotAHalt, WrongBuy };
+  for (const Case c : {Withheld, PartlyFilled, NotRestricted, DeletedLate, ABuy, NotAHalt, WrongBuy}) {
+    AuctionFeed feed;
+    const char side = c == ABuy ? 'S' : 'B', other = c == ABuy ? 'B' : 'S';
+    feed.add(1, side, 100, 50);
+    feed.add(2, side, 100, c == PartlyFilled ? 45 : 50);
+    feed.add(3, other, 100, c == ABuy ? 60 : 40);
+    if (c == PartlyFilled) feed.add(4, 'S', 50, 45);  // fills before what is left of it
+    feed.restrict_short_sales(c == NotRestricted ? '0' : '1');
+    feed.fill(c == WrongBuy ? 2 : 1, 100, 50);
+    if (c == PartlyFilled) feed.fill(4, 50, 50);
+    if (c == PartlyFilled) feed.fill(3, 10, 50);
+    feed.auction(100, 50, c == NotAHalt ? 'C' : 'H');
+    feed.remove(3, c == DeletedLate ? 3'000'000 : 2'000'000);
+    feed.check.finish();
+    const auto& stats = feed.check.stats().at(c == NotAHalt ? 'C' : 'H');
+    CHECK(stats.auctions == 1 && stats.same_fills == 0);  // never hidden
+    CHECK(stats.withheld == (c == Withheld || c == PartlyFilled || c == WrongBuy ? 1u : 0u));
+    CHECK(stats.same_without_withheld == (c == Withheld || c == PartlyFilled ? 1u : 0u));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -152,5 +179,6 @@ int main() {
   fills_when_traded_through();
   changes_take_time();
   compares_auctions();
+  leaves_out_withheld_short_sales();
   std::cout << "market tests passed\n";
 }

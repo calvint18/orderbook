@@ -38,6 +38,12 @@ std::optional<ItchAuction> decode_auction(std::span<const unsigned char> bytes);
 // so each auction is compared a little later. Nasdaq may display an order one
 // tick worse than its limit. If one traded at a price that its displayed price
 // does not allow, its real limit was at least that, and it is moved there.
+//
+// While a stock's short sales are restricted (a 'Y' message), Nasdaq keeps some
+// sell orders out of the auction after a halt and deletes them right afterwards.
+// The feed does not say which sales are short. So the plain comparison counts
+// these as differences, and a second one is made without them. That does not
+// apply to a closing auction, after which many unfilled orders expire anyway.
 class ItchAuctionCheck {
  public:
   struct Stats {
@@ -45,6 +51,8 @@ class ItchAuctionCheck {
     std::uint64_t same_fills = 0;        // same size, and the same for each visible order
     std::uint64_t same_price = 0;
     Price largest_price_difference = 0;
+    std::uint64_t withheld = 0;          // sell orders kept out by a restriction, see above
+    std::uint64_t same_without_withheld = 0;  // auctions with the same fills, leaving those out
     std::uint64_t moved = 0;             // orders displayed at a worse price than their limit
     std::uint64_t shares = 0;
     std::uint64_t with_visible = 0;      // in which visible orders traded
@@ -64,11 +72,15 @@ class ItchAuctionCheck {
     std::optional<ItchAuction> auction;  // once its total is known
     OrderBook book;
     std::map<OrderId, Quantity> filled;
+    bool restricted = false;                    // short sales, when it began
+    std::map<OrderId, std::uint64_t> deleted;   // and when
   };
   void check(Pending& pending);
+  Pending& begin(std::uint16_t locate, std::uint64_t time);
 
   ItchReplay replay_;
   std::map<std::uint16_t, Pending> pending_;  // by stock
+  std::map<std::uint16_t, bool> restricted_;  // short sales, by stock
   std::map<char, Stats> stats_;
 };
 
