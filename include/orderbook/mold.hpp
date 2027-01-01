@@ -106,30 +106,35 @@ class Receiver {
   // Asks for the missing messages, oldest first: one request for each gap, and
   // more for a long one, as each answer is a single packet. Waiting for one answer
   // at a time is not enough: if packets get lost faster than answers come back,
-  // the receiver never catches up. Leaves out messages before `start`, for those
-  // that were asked for a moment ago.
-  std::vector<Bytes> requests(std::size_t most, std::uint64_t start = 0) const {
+  // the receiver never catches up. Each call goes on where the last one stopped,
+  // and after kRepeat ns it starts again, as requests and answers get lost too.
+  std::vector<Bytes> requests(std::size_t most, std::uint64_t now) {
+    if (now >= repeat_at_) {
+      asked_ = 0;
+      repeat_at_ = now + kRepeat;
+    }
     std::vector<Bytes> out;
-    std::uint64_t from = std::max(next_, start);
+    std::uint64_t from = std::max(next_, asked_);
     const auto ask = [&](std::uint64_t until) {
       for (; from < until && out.size() < most; from = std::min(from + kPerRequest, until)) {
         out.push_back(header(session_, from, static_cast<std::uint16_t>(std::min(until - from, kPerRequest))));
       }
     };
     for (const auto& [sequence, packet] : held_) {
-      if (out.size() == most) return out;
       ask(sequence);
+      if (out.size() == most) break;
       from = std::max(from, sequence + fast_itch::load<std::uint16_t>(&packet[18]));
     }
     ask(known_);
+    asked_ = from;
     return out;
   }
   bool ended() const { return end_ != 0 && next_ >= end_; }
   std::uint64_t next() const { return next_; }
-  std::uint64_t known() const { return known_; }  // one past the newest message it heard of
 
  private:
   static constexpr std::size_t kMaxHeld = 10'000;
+  static constexpr std::uint64_t kRepeat = 20'000'000;
   static constexpr std::uint64_t kPerRequest = 30;  // about as many as fit in one packet
 
   template <class Handle>
@@ -151,6 +156,7 @@ class Receiver {
 
   std::string session_;
   std::uint64_t next_ = 1, known_ = 1, end_ = 0;
+  std::uint64_t asked_ = 0, repeat_at_ = 0;  // everything before asked_ was asked for
   std::map<std::uint64_t, Bytes> held_;
 };
 

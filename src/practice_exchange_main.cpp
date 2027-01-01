@@ -3,7 +3,7 @@
 //
 // Orders come in over TCP on <port>. Market data goes out over UDP to <port> + 1,
 // and requests for lost packets come in on <port> + 2. To make life hard it loses
-// one in [lose] data packets and breaks the order connection every [cut]
+// one in [lose] data packets and answers, and breaks the order connection every [cut]
 // milliseconds or so. The password is in the environment variable
 // ORDER_PASSWORD. It only listens on this computer: this is not a secure server.
 #include <cstdlib>
@@ -75,6 +75,7 @@ int run(int argc, char** argv) {
     receive_packets(requests, [&](std::span<const unsigned char> b, const sockaddr_in& from) {
       const Bytes answer = feed.answer(b);
       if (answer.empty()) return;
+      if (lose && random() % lose == 0) return;  // answers can get lost as well
       ++answered;
       sendto(requests.fd(), answer.data(), answer.size(), 0, reinterpret_cast<const sockaddr*>(&from), sizeof from);
     });

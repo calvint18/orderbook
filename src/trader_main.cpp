@@ -46,8 +46,8 @@ int run(int argc, char** argv) {
   Socket line;
   bool connecting = false;
   std::uint64_t logins = 0, requests = 0, sent = 0;
-  std::uint64_t next_try = 0, next_repeat = 0, asked_until = 0, stopping = 0;
-  std::uint64_t good_until = 0;  // when the market data was last complete; 0 before the first packet
+  std::uint64_t next_try = 0, stopping = 0;
+  std::uint64_t good_until = 0;  // when the market data was last complete, or started; 0 before the first login or packet
   std::signal(SIGINT, [](int) { stop_asked = 1; });
   std::signal(SIGTERM, [](int) { stop_asked = 1; });
 
@@ -98,6 +98,7 @@ int run(int argc, char** argv) {
           connecting = false;
           session.connected(now);
           ++logins;
+          if (good_until == 0) good_until = now;
         }
       } else if (polls[1].revents & (POLLIN | POLLHUP | POLLERR)) {
         if (!receive_some(line, [&](std::span<const unsigned char> b) { session.receive(b, now); })) hang_up(now);
@@ -114,16 +115,10 @@ int run(int argc, char** argv) {
     }
 
     if (feed.behind()) {
-      // New gaps at once, and older ones again if no answer came.
-      if (now >= next_repeat) {
-        asked_until = 0;
-        next_repeat = now + 20 * kMs;
-      }
-      for (const Bytes& request : feed.requests(kMostRequests, asked_until)) {
+      for (const Bytes& request : feed.requests(kMostRequests, now)) {
         sendto(data.fd(), request.data(), request.size(), 0, reinterpret_cast<const sockaddr*>(&requests_to), sizeof requests_to);
         ++requests;
       }
-      asked_until = feed.known();
     }
     // Silence is as bad as missing messages: there is a heartbeat every second.
     if (!stopping && (stop_asked || (good_until && now > good_until + 5000 * kMs))) {
