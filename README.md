@@ -397,6 +397,7 @@ session and the fill model are not in the chip.
 Each side is a sorted array of price levels, cut into blocks of up to 64, with
 the best price at the end. Orders at a level form a FIFO linked list by index
 into a pooled vector, and an open-addressing hash map finds an order by id.
+[`docs/CORE.md`](docs/CORE.md) explains each part in a few sentences.
 
 | Operation | Cost (L = price levels on that side) |
 |---|---|
