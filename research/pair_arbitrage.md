@@ -25,3 +25,22 @@ from after the fix (100 ms made $10.70 before it). The rule has not changed.
   -$214, -$149, -$86 and -$66).
 - December 30, 2019 was also looked at before the rule was written, with an edge of
   0.5: it lost at every delay.
+
+## Result
+
+Run once, on commit `8383e6f`. Profit after fees on December 8, 2025, in dollars:
+
+| Edge (basis points) | No delay | 100 us | 1 ms | 100 ms | Trades at 100 ms |
+|---|---|---|---|---|---|
+| **8 (the test)** | -42 | -65 | -45 | **-21** | **8** |
+| 0 | -144 | -377 | -453 | -541 | 605 |
+| 0.5 | -130 | -225 | -205 | -198 | 155 |
+| 1 | -63 | -107 | -114 | -163 | 101 |
+| 2 | -52 | -83 | -89 | -109 | 64 |
+| 4 | -43 | -39 | -40 | -14 | 34 |
+
+- The test says nothing by its own rule: 8 trades, not 10. It did not pass, and it
+  lost money. The $10.68 on December 9 was most likely luck.
+- The second prediction held: all five other edges lost at 100 ms.
+- Every edge lost at every delay, even with none. Speed alone does not rescue this
+  simple version.
