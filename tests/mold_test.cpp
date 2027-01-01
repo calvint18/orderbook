@@ -18,7 +18,7 @@ Bytes numbered(std::uint32_t n) {  // as long as an 'A' message of ITCH
   return m;
 }
 std::uint32_t number(std::span<const unsigned char> m) {
-  return m[0] | m[1] << 8 | m[2] << 16 | static_cast<std::uint32_t>(m[3]) << 24;
+  return std::uint32_t{m[0]} | std::uint32_t{m[1]} << 8 | std::uint32_t{m[2]} << 16 | std::uint32_t{m[3]} << 24;
 }
 
 struct Line {
