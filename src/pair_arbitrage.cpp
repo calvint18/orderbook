@@ -1,0 +1,92 @@
+#include "orderbook/pair_arbitrage.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace orderbook {
+namespace {
+
+constexpr double kUnit = 10'000;  // prices are in 1/10000 dollar
+
+double mid(const PairArbitrage::Quote& q) { return static_cast<double>(q.bid + q.ask) / 2; }
+
+}  // namespace
+
+// Buying at the ask and selling at the bid, against the normal ratio.
+double PairArbitrage::edge(int buy) const {
+  const Quote& b = quotes_[buy];
+  const Quote& s = quotes_[1 - buy];
+  const auto fee = static_cast<double>(settings_.fee);
+  const double paid = std::log(static_cast<double>(b.ask) + fee);
+  const double received = std::log(static_cast<double>(s.bid) - fee);
+  return received - paid + (buy == 0 ? ratio_ : -ratio_);
+}
+
+void PairArbitrage::trade(int which, double shares) {
+  const Quote& q = quotes_[which];
+  const double price = static_cast<double>(shares > 0 ? q.ask : q.bid) / kUnit;
+  const double fee = std::abs(shares) * static_cast<double>(settings_.fee) / kUnit;
+  cash_ -= shares * price + fee;
+  shares_[which] += shares;
+  stats_.fees += fee;
+  stats_.volume += std::abs(shares) * price;
+}
+
+void PairArbitrage::arrive() {
+  const auto [at, buy, dollars] = *order_;
+  order_.reset();
+  stats_.got += edge(buy) * dollars;
+  const int direction = buy == 0 ? 1 : -1;
+  if (position_ != 0) {  // closes the whole position, whatever it is worth by now
+    for (const int i : {0, 1}) trade(i, -shares_[i]);
+    position_ = 0;
+  } else {
+    trade(buy, dollars * kUnit / mid(quotes_[buy]));
+    trade(1 - buy, -dollars * kUnit / mid(quotes_[1 - buy]));
+    position_ = direction;
+  }
+  ++stats_.trades;
+}
+
+void PairArbitrage::quote(int which, std::uint64_t time, const Quote& quote) {
+  // Orders that got there by now trade at the prices before this change.
+  if (order_ && order_->at <= time && quotes_[0].valid() && quotes_[1].valid()) arrive();
+  if (quotes_[0].valid() && quotes_[1].valid()) {
+    const double now = std::log(mid(quotes_[0]) / mid(quotes_[1]));
+    if (started_ == 0) {
+      started_ = time;
+      ratio_ = now;
+    } else {  // `now` held from the last change until this one
+      const double weight = static_cast<double>(time - updated_) / static_cast<double>(settings_.memory);
+      ratio_ += (now - ratio_) * (1 - std::exp(-weight));
+    }
+    updated_ = time;
+  }
+  quotes_[which] = quote;
+  if (order_ || started_ == 0 || time < started_ + settings_.memory) return;
+  if (!quotes_[0].valid() || !quotes_[1].valid()) return;
+
+  for (const int buy : {0, 1}) {
+    if (position_ == (buy == 0 ? 1 : -1)) continue;  // has this one already
+    const double seen = edge(buy);
+    if (seen <= settings_.edge) continue;
+    const double there = std::min(static_cast<double>(quotes_[buy].ask_shares) * mid(quotes_[buy]),
+                                  static_cast<double>(quotes_[1 - buy].bid_shares) * mid(quotes_[1 - buy]));
+    double dollars = std::min(settings_.dollars, there / kUnit);
+    if (position_ != 0) dollars = std::abs(shares_[buy]) * mid(quotes_[buy]) / kUnit;
+    stats_.seen += seen * dollars;
+    order_ = Order{time + settings_.latency, buy, dollars};
+    return;
+  }
+}
+
+void PairArbitrage::finish() {
+  order_.reset();
+  if (position_ != 0) {
+    for (const int i : {0, 1}) trade(i, -shares_[i]);
+    position_ = 0;
+  }
+  stats_.profit = cash_;
+}
+
+}  // namespace orderbook
