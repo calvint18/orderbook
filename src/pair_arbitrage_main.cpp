@@ -1,7 +1,10 @@
 // Arbitrage between pairs of similar securities on a real ITCH 5.0 day, for an
-// order that takes longer and longer to arrive:
+// order that takes longer and longer to arrive. Pairs that share a security are
+// independent of each other, so they may all take the same shares:
 //   pair_arbitrage <file | -> <edge in basis points> <A/B> [C/D ...]
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
@@ -38,7 +41,8 @@ struct Stock {
 int main(int argc, char** argv) {
   char* end = nullptr;
   const double basis_points = argc > 2 ? std::strtod(argv[2], &end) : 0;
-  if (argc < 4 || end == argv[2] || *end != '\0') {
+  if (argc < 4 || end == argv[2] || *end != '\0' ||
+      !std::isfinite(basis_points)) {
     std::cerr << "usage: pair_arbitrage <file | -> <edge in basis points> <A/B> [C/D ...]\n";
     return 2;
   }
@@ -46,7 +50,7 @@ int main(int argc, char** argv) {
   for (int i = 3; i < argc; ++i) {
     const std::string both = argv[i];
     const auto slash = both.find('/');
-    if (slash == std::string::npos) {
+    if (slash == std::string::npos || both.substr(0, slash) == both.substr(slash + 1)) {
       std::cerr << "not a pair: " << both << '\n';
       return 2;
     }
@@ -110,11 +114,19 @@ int main(int argc, char** argv) {
     }
   });
 
+  for (std::size_t p = 0; p < pairs.size(); ++p) {
+    for (const int side : {0, 1}) {
+      const bool listed = std::ranges::any_of(stocks, [&](const auto& stock) {
+        return std::ranges::count(stock.second.pairs, std::pair{p, side}) > 0;
+      });
+      if (!listed) std::cerr << "warning: " << pairs[p].names[side] << " is not in this file\n";
+    }
+  }
   std::cout << std::fixed << std::setprecision(2)
-            << "pair           latency us   trades     volume $   seen $    got $   fees $  profit $\n";
+            << "pair           latency us   trades   left     volume $   seen $    got $   fees $  profit $\n";
   const auto print = [](const std::string& name, std::size_t i, const PairArbitrage::Stats& s) {
     std::cout << std::left << std::setw(13) << name << std::right << std::setw(12)
-              << kLatencies[i] / 1000 << std::setw(9) << s.trades << std::setw(13)
+              << kLatencies[i] / 1000 << std::setw(9) << s.trades << std::setw(7) << s.left << std::setw(13)
               << std::setprecision(0) << s.volume << std::setprecision(2) << std::setw(9) << s.seen
               << std::setw(9) << s.got << std::setw(9) << s.fees << std::setw(10) << s.profit << '\n';
   };
@@ -125,6 +137,7 @@ int main(int argc, char** argv) {
       const auto& s = pair.runs[i].stats();
       print(pair.names[0] + "/" + pair.names[1], i, s);
       all[i].trades += s.trades;
+      all[i].left += s.left;
       all[i].volume += s.volume;
       all[i].seen += s.seen;
       all[i].got += s.got;

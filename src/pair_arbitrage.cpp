@@ -22,8 +22,7 @@ double PairArbitrage::edge(int buy) const {
   return received - paid + (buy == 0 ? ratio_ : -ratio_);
 }
 
-void PairArbitrage::trade(int which, double shares) {
-  const Quote& q = quotes_[which];
+void PairArbitrage::trade(int which, double shares, const Quote& q) {
   const double price = static_cast<double>(shares > 0 ? q.ask : q.bid) / kUnit;
   const double fee = std::abs(shares) * static_cast<double>(settings_.fee) / kUnit;
   cash_ -= shares * price + fee;
@@ -35,22 +34,25 @@ void PairArbitrage::trade(int which, double shares) {
 void PairArbitrage::arrive() {
   const auto [at, buy, dollars] = *order_;
   order_.reset();
-  stats_.got += edge(buy) * dollars;
-  const int direction = buy == 0 ? 1 : -1;
-  if (position_ != 0) {  // closes the whole position, whatever it is worth by now
-    for (const int i : {0, 1}) trade(i, -shares_[i]);
-    position_ = 0;
-  } else {
-    trade(buy, dollars * kUnit / mid(quotes_[buy]));
-    trade(1 - buy, -dollars * kUnit / mid(quotes_[1 - buy]));
-    position_ = direction;
-  }
+  if (!quotes_[0].valid() || !quotes_[1].valid()) return;  // cancelled
+  const int sell = 1 - buy;
+  const bool closing = position_ != 0;
+  const double bought = closing ? -shares_[buy] : dollars * kUnit / mid(quotes_[buy]);
+  const double sold = closing ? shares_[sell] : dollars * kUnit / mid(quotes_[sell]);
+  // As much as is on offer now, and the same part of both.
+  const double part = std::min({1.0, static_cast<double>(quotes_[buy].ask_shares) / bought,
+                                static_cast<double>(quotes_[sell].bid_shares) / sold});
+  stats_.got += edge(buy) * dollars * part;
+  trade(buy, bought * part, quotes_[buy]);
+  trade(sell, -sold * part, quotes_[sell]);
+  if (closing && part < 1) return;  // the rest waits for the next chance
+  position_ = closing ? 0 : buy == 0 ? 1 : -1;
   ++stats_.trades;
 }
 
 void PairArbitrage::quote(int which, std::uint64_t time, const Quote& quote) {
   // Orders that got there by now trade at the prices before this change.
-  if (order_ && order_->at <= time && quotes_[0].valid() && quotes_[1].valid()) arrive();
+  if (order_ && order_->at <= time) arrive();
   const auto ratio = [&] { return std::log(mid(quotes_[0]) / mid(quotes_[1])); };
   if (started_ != 0 && quotes_[0].valid() && quotes_[1].valid()) {
     // This ratio held from the last change until now.
@@ -59,6 +61,7 @@ void PairArbitrage::quote(int which, std::uint64_t time, const Quote& quote) {
   }
   updated_ = time;
   quotes_[which] = quote;
+  if (quote.valid()) last_[which] = quote;
   if (started_ == 0 && quotes_[0].valid() && quotes_[1].valid()) {
     started_ = time;
     ratio_ = ratio();
@@ -83,8 +86,9 @@ void PairArbitrage::quote(int which, std::uint64_t time, const Quote& quote) {
 void PairArbitrage::finish() {
   order_.reset();
   if (position_ != 0) {
-    for (const int i : {0, 1}) trade(i, -shares_[i]);
+    for (const int i : {0, 1}) trade(i, -shares_[i], last_[i]);
     position_ = 0;
+    stats_.left = 1;
   }
   stats_.profit = cash_;
 }

@@ -13,11 +13,12 @@ namespace orderbook {
 //
 // It always takes the prices on offer, so each trade pays both spreads and both
 // fees. The normal ratio between the two prices is a slow average of the past.
+// Orders arrive `latency` later, and get the prices and sizes of that moment.
 //
-// What decides the result is `latency`: the orders arrive that much later, and
-// get the prices of that moment. Everything else is in its favor: any size up to
-// the one it saw is still there, its trades move nothing, and short selling is
-// free and always possible.
+// In its favor: both orders always trade the same part of their size, its trades
+// move nothing, short selling is free and always possible, and the small fees on
+// sales (SEC and FINRA) are left out. Against it: the orders have no price limit,
+// so they trade even if the gap has gone, and it never waits for a better price.
 class PairArbitrage {
  public:
   struct Settings {
@@ -33,7 +34,8 @@ class PairArbitrage {
     bool valid() const { return bid > 0 && ask > bid && bid_shares > 0 && ask_shares > 0; }
   };
   struct Stats {
-    std::uint64_t trades = 0;   // each in both securities
+    std::uint64_t trades = 0;   // positions opened, and positions closed
+    std::uint64_t left = 0;     // 1 if finish() had to close a position
     double volume = 0;          // dollars, of both
     double fees = 0;            // dollars
     double profit = 0;          // dollars, after fees and closing the position
@@ -45,7 +47,7 @@ class PairArbitrage {
 
   // The best prices of security 0 or 1 from `time` on.
   void quote(int which, std::uint64_t time, const Quote& quote);
-  // Closes what is left at the last prices.
+  // Closes what is left at the last proper prices, in any size.
   void finish();
   const Stats& stats() const { return stats_; }
 
@@ -57,10 +59,11 @@ class PairArbitrage {
   };
   double edge(int buy) const;  // after spreads and fees, as a fraction
   void arrive();
-  void trade(int which, double shares);
+  void trade(int which, double shares, const Quote& q);
 
   Settings settings_;
   Quote quotes_[2];
+  Quote last_[2];  // the last valid ones
   double ratio_ = 0;  // average of log(price 0 / price 1)
   std::uint64_t started_ = 0, updated_ = 0;
   std::optional<Order> order_;

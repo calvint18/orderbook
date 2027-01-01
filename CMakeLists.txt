@@ -182,3 +182,11 @@ endif()
 add_test(NAME cli COMMAND ${CMAKE_COMMAND}
   -DCLI=$<TARGET_FILE:orderbook_cli> -DDIR=${CMAKE_SOURCE_DIR}/tests
   -P ${CMAKE_SOURCE_DIR}/tests/cli_test.cmake)
+
+set(number 0)
+foreach(bad "nan;A/B" "1x;A/B" "1;AB" "1;A/A")
+  math(EXPR number "${number} + 1")
+  add_test(NAME pair_arbitrage_refuses_${number} COMMAND pair_arbitrage - ${bad})
+  set_tests_properties(pair_arbitrage_refuses_${number} PROPERTIES
+    PASS_REGULAR_EXPRESSION "usage: pair_arbitrage|not a pair")
+endforeach()
