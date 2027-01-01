@@ -108,6 +108,10 @@ add_executable(ladder_test tests/ladder_test.cpp)
 target_link_libraries(ladder_test PRIVATE orderbook)
 add_test(NAME ladder COMMAND ladder_test)
 
+add_executable(mold_test tests/mold_test.cpp)
+target_link_libraries(mold_test PRIVATE orderbook)
+add_test(NAME mold COMMAND mold_test)
+
 add_executable(itch_test tests/itch_test.cpp)
 target_link_libraries(itch_test PRIVATE orderbook)
 add_test(NAME itch COMMAND itch_test)

@@ -3,7 +3,7 @@
 //
 // Orders come in over TCP on <port>. Market data goes out over UDP to <port> + 1,
 // and requests for lost packets come in on <port> + 2. To make life hard it loses
-// one in [lose] data packets and breaks the order connection every [cut]
+// one in [lose] data packets and answers, and breaks the order connection every [cut]
 // milliseconds or so. The password is in the environment variable
 // ORDER_PASSWORD. It only listens on this computer: this is not a secure server.
 #include <cstdlib>
@@ -50,6 +50,7 @@ int run(int argc, char** argv) {
   const std::uint64_t start = now_ns();
   const std::uint64_t open = 571 * kMinute;  // 9:31, and from there in real time
   std::uint64_t next_step = start, next_heartbeat = start, next_cut = start + cut * kMs, closing = 0;
+  std::uint64_t last_change = start;  // of the order connection: made, used or broken
   exchange.open(open);
   for (;;) {
     pollfd polls[] = {{listener.fd(), POLLIN, 0}, {requests.fd(), POLLIN, 0}, {client.fd(), POLLIN, 0}};
@@ -65,14 +66,16 @@ int run(int argc, char** argv) {
         client = std::move(next);
         client.no_delay();
         exchange.connected();
+        last_change = now;
       }
-    } else if (client.open() && polls[2].revents &&
-               !receive_some(client, [&](std::span<const unsigned char> b) { exchange.receive(b, time); })) {
-      drop_client();
+    } else if (client.open() && polls[2].revents) {
+      last_change = now;
+      if (!receive_some(client, [&](std::span<const unsigned char> b) { exchange.receive(b, time); })) drop_client();
     }
     receive_packets(requests, [&](std::span<const unsigned char> b, const sockaddr_in& from) {
       const Bytes answer = feed.answer(b);
       if (answer.empty()) return;
+      if (lose && random() % lose == 0) return;  // answers can get lost as well
       ++answered;
       sendto(requests.fd(), answer.data(), answer.size(), 0, reinterpret_cast<const sockaddr*>(&from), sizeof from);
     });
@@ -86,11 +89,14 @@ int run(int argc, char** argv) {
     if (client.open() && (!send_some(client, exchange.output) || exchange.failed())) drop_client();
     if (cut && !closing && client.open() && now >= next_cut) {
       drop_client();
+      last_change = now;
       ++cuts;
       next_cut = now + random() % (2 * cut) * kMs + kMs;
     }
     const std::uint64_t waited = closing ? now - closing : 0;
-    if (waited > 500 * kMs && (exchange.open_orders() == 0 || waited > 5000 * kMs)) break;
+    // A trader that was cut off has to come back and find out what became of its orders.
+    const bool settled = now > last_change + (client.open() ? 1000 : 2000) * kMs;
+    if (waited > 500 * kMs && ((exchange.open_orders() == 0 && settled) || waited > 5000 * kMs)) break;
   }
 
   // The day is over. Keep answering requests until the trader has everything.
