@@ -46,7 +46,7 @@ int run(int argc, char** argv) {
   Socket line;
   bool connecting = false;
   std::uint64_t logins = 0, requests = 0, sent = 0;
-  std::uint64_t next_try = 0, next_request = 0, asked_from = 0, stopping = 0;
+  std::uint64_t next_try = 0, next_repeat = 0, asked_until = 0, stopping = 0;
   std::uint64_t good_until = 0;  // when the market data was last complete; 0 before the first packet
   std::signal(SIGINT, [](int) { stop_asked = 1; });
   std::signal(SIGTERM, [](int) { stop_asked = 1; });
@@ -113,15 +113,17 @@ int run(int argc, char** argv) {
       hang_up(now);
     }
 
-    if (feed.behind() && now >= next_request) {
-      for (const Bytes& request : feed.requests(kMostRequests)) {
+    if (feed.behind()) {
+      // New gaps at once, and older ones again if no answer came.
+      if (now >= next_repeat) {
+        asked_until = 0;
+        next_repeat = now + 20 * kMs;
+      }
+      for (const Bytes& request : feed.requests(kMostRequests, asked_until)) {
         sendto(data.fd(), request.data(), request.size(), 0, reinterpret_cast<const sockaddr*>(&requests_to), sizeof requests_to);
         ++requests;
       }
-      // Time for the answers to arrive, before it asks again for what is still missing.
-      const bool progress = feed.next() != asked_from;
-      asked_from = feed.next();
-      next_request = now + (progress ? 1 : 20) * kMs;
+      asked_until = feed.known();
     }
     // Silence is as bad as missing messages: there is a heartbeat every second.
     if (!stopping && (stop_asked || (good_until && now > good_until + 5000 * kMs))) {

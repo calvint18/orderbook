@@ -95,6 +95,7 @@ void OrderSession::receive(std::span<const unsigned char> bytes, std::uint64_t n
       refused_ = failed_ = true;
     } else if (type == 'Z') {
       ended_ = failed_ = true;
+      path_.pause();  // old market data may still be on its way
     } else if (type == 'S' && state_ >= State::CatchingUp) {
       ++sequence_;
       reply(payload, now);

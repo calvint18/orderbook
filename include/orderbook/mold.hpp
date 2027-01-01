@@ -106,10 +106,11 @@ class Receiver {
   // Asks for the missing messages, oldest first: one request for each gap, and
   // more for a long one, as each answer is a single packet. Waiting for one answer
   // at a time is not enough: if packets get lost faster than answers come back,
-  // the receiver never catches up.
-  std::vector<Bytes> requests(std::size_t most) const {
+  // the receiver never catches up. Leaves out messages before `start`, for those
+  // that were asked for a moment ago.
+  std::vector<Bytes> requests(std::size_t most, std::uint64_t start = 0) const {
     std::vector<Bytes> out;
-    std::uint64_t from = next_;
+    std::uint64_t from = std::max(next_, start);
     const auto ask = [&](std::uint64_t until) {
       for (; from < until && out.size() < most; from = std::min(from + kPerRequest, until)) {
         out.push_back(header(session_, from, static_cast<std::uint16_t>(std::min(until - from, kPerRequest))));
@@ -125,6 +126,7 @@ class Receiver {
   }
   bool ended() const { return end_ != 0 && next_ >= end_; }
   std::uint64_t next() const { return next_; }
+  std::uint64_t known() const { return known_; }  // one past the newest message it heard of
 
  private:
   static constexpr std::size_t kMaxHeld = 10'000;

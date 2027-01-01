@@ -85,6 +85,21 @@ void asks_for_the_oldest_first() {
   CHECK(line.ask(0) == 0);
 }
 
+void leaves_out_what_it_just_asked_for() {
+  Line line;
+  line.deliver(line.packet(1));
+  const Bytes lost = line.packet(1);
+  line.deliver(line.packet(1));
+  CHECK(line.receiver.requests(64).size() == 1);
+  const std::uint64_t asked = line.receiver.known();
+  CHECK(asked == 4 && line.receiver.requests(64, asked).empty());
+  line.packet(2);
+  line.deliver(line.packet(1));
+  const auto requests = line.receiver.requests(64, asked);  // only the new gap
+  CHECK(requests.size() == 1 && fast_itch::load<std::uint64_t>(&requests[0][10]) == 4);
+  CHECK(fast_itch::load<std::uint16_t>(&requests[0][18]) == 2);
+}
+
 // Packets and answers get lost, swapped and repeated.
 void survives_a_bad_line() {
   for (unsigned seed = 0; seed < 200; ++seed) {
@@ -125,6 +140,7 @@ int main() {
   repairs_a_long_gap_in_one_round_trip();
   notices_a_lost_last_packet();
   asks_for_the_oldest_first();
+  leaves_out_what_it_just_asked_for();
   survives_a_bad_line();
   std::cout << "mold tests passed\n";
 }

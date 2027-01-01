@@ -97,7 +97,22 @@ class Market {
     }
   }
 
+  // The exchange ends the day while older market data is still on its way. Nobody
+  // would answer an order now, so it must not send any. Returns how many it sent.
+  int orders_after_the_end() {
+    settle();
+    Bytes end;
+    soup::packet(end, 'Z');
+    session_.receive(end, time_);
+    CHECK(session_.ended());
+    const int before = sent_;
+    for (int i = 0; i < 5'000; ++i) exchange_.step(time_ += 10'000'000);
+    read_feed(feed_.size());
+    return sent_ - before;
+  }
+
   FastPath& path() { return path_; }
+  int sent() const { return sent_; }
   const ExchangeSim& exchange() const { return exchange_; }
   int places() const { return places_; }
   int cuts() const { return cuts_; }
@@ -156,7 +171,10 @@ class Market {
         continue;
       }
       CHECK(m.size() == fast_itch::itch_size(m[0]));
-      for (const OrderMessage& order : path_.message(m.data())) session_.send(order, time_);
+      for (const OrderMessage& order : path_.message(m.data())) {
+        session_.send(order, time_);
+        ++sent_;
+      }
       collect();
     }
   }
@@ -170,7 +188,7 @@ class Market {
   OrderSession session_;
   std::deque<Bytes> feed_;
   std::deque<unsigned char> up_, down_;  // bytes under way to the exchange and back
-  int places_ = 0, cuts_ = 0;
+  int places_ = 0, cuts_ = 0, sent_ = 0;
 };
 
 }  // namespace
@@ -191,6 +209,13 @@ int main() {
     cuts += market.cuts();
   }
   CHECK(traded > 50'000 && places > 500 && cuts > 1'000);
+
+  {
+    Market market(settings, 1, 0);
+    market.run(5'000);
+    CHECK(market.sent() > 10);
+    CHECK(market.orders_after_the_end() == 0);
+  }
 
   // With a small loss limit it must stop, and then take its orders away.
   settings.limits.loss = 5'0000;
