@@ -2,6 +2,9 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 1'  # Mondays, for the Mac
 
 permissions:
   contents: read
@@ -26,3 +29,19 @@ jobs:
       - run: ctest --test-dir build -j4 --output-on-failure
       - name: Longer random test with new seeds
         run: ./build/fuzz_test 100 ${{ github.run_number }}000
+
+  # The one command for a laptop, on a real Mac. Its times say little: the
+  # machine is shared.
+  mac:
+    # Not for each change: GitHub often has no Mac free and cancels the job, and
+    # auto-merge counts that as a failed check.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/laptop_bench.sh
+      - name: No compiler warnings
+        run: if grep 'warning:' build-laptop/build.log; then exit 1; fi
+      - name: Longer random test with new seeds
+        run: ./build-laptop/fuzz_test 100 ${{ github.run_number }}000
