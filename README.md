@@ -448,6 +448,7 @@ order flow slower.
 - `fast_path`: trades on the practice exchange through the real message formats,
   with a connection that keeps breaking; both must agree on every share, cent and
   place in the queue
+- `mold`: lost, swapped and repeated market data packets, and how fast gaps are repaired
 - `live`: the same as two programs over the network, with lost packets
 - `queue_backtest`: queue places, fills and latency on small made-up markets
 - `hardware_*`: the chip design on a made-up day full of corner cases (needs
