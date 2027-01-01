@@ -51,18 +51,18 @@ void PairArbitrage::arrive() {
 void PairArbitrage::quote(int which, std::uint64_t time, const Quote& quote) {
   // Orders that got there by now trade at the prices before this change.
   if (order_ && order_->at <= time && quotes_[0].valid() && quotes_[1].valid()) arrive();
-  if (quotes_[0].valid() && quotes_[1].valid()) {
-    const double now = std::log(mid(quotes_[0]) / mid(quotes_[1]));
-    if (started_ == 0) {
-      started_ = time;
-      ratio_ = now;
-    } else {  // `now` held from the last change until this one
-      const double weight = static_cast<double>(time - updated_) / static_cast<double>(settings_.memory);
-      ratio_ += (now - ratio_) * (1 - std::exp(-weight));
-    }
-    updated_ = time;
+  const auto ratio = [&] { return std::log(mid(quotes_[0]) / mid(quotes_[1])); };
+  if (started_ != 0 && quotes_[0].valid() && quotes_[1].valid()) {
+    // This ratio held from the last change until now.
+    const double weight = static_cast<double>(time - updated_) / static_cast<double>(settings_.memory);
+    ratio_ += (ratio() - ratio_) * (1 - std::exp(-weight));
   }
+  updated_ = time;
   quotes_[which] = quote;
+  if (started_ == 0 && quotes_[0].valid() && quotes_[1].valid()) {
+    started_ = time;
+    ratio_ = ratio();
+  }
   if (order_ || started_ == 0 || time < started_ + settings_.memory) return;
   if (!quotes_[0].valid() || !quotes_[1].valid()) return;
 
