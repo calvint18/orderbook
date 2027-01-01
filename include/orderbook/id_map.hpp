@@ -84,9 +84,10 @@ class IdMap {
   std::size_t next(std::size_t i) const { return (i + 1) & mask(); }
 
   // Ids are usually handed out in sequence, so each run of kRun neighbours
-  // is contiguous in memory. The runs themselves are spread by the splitmix64
-  // finalizer, so other patterns do not pile up.
-  static constexpr Key kRun = 8;
+  // is contiguous in memory: 128 bytes, as many processors load cache lines in
+  // pairs. The runs themselves are spread by the splitmix64 finalizer, so other
+  // patterns do not pile up.
+  static constexpr Key kRun = 16;
   static std::uint32_t hash_of(Key id) {
     Key key = id / kRun;
     key = (key ^ (key >> 30)) * 0xbf58476d1ce4e5b9u;
