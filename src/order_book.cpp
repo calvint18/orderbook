@@ -55,7 +55,7 @@ Result reject(Status status) {
 }  // namespace
 
 bool OrderBook::exists(OrderId id) const {
-  return index_.find(id) != kNone || (!stop_index_.empty() && stop_index_.contains(id));
+  return slot_of(id) != kNone || (!stop_index_.empty() && stop_index_.contains(id));
 }
 
 bool OrderBook::stop_reached(const NewOrder& order) const {
@@ -92,7 +92,7 @@ Status OrderBook::restore(const NewOrder& order) {
   if (!valid_display(order.display, order.quantity)) return Status::InvalidDisplay;
   rest(order, order.quantity);
 
-  const Slot slot = index_.find(order.id);
+  const Slot slot = slot_of(order.id);
   Slot next = slot;
   while (pool_[next].prev != kNone && pool_[pool_[next].prev].id > order.id) {
     next = pool_[next].prev;
@@ -326,7 +326,7 @@ Result OrderBook::execute(const NewOrder& order) {
 }
 
 Status OrderBook::cancel(OrderId id) {
-  const Slot slot = index_.find(id);
+  const Slot slot = slot_of(id);
   if (slot != kNone) {
     remove(slot);
     return Status::Accepted;
@@ -341,7 +341,7 @@ Status OrderBook::cancel(OrderId id) {
 
 Result OrderBook::modify(OrderId id, Price price, Quantity quantity) {
   if (quantity == 0) return reject(Status::InvalidQuantity);
-  const Slot slot = index_.find(id);
+  const Slot slot = slot_of(id);
   if (slot == kNone) {
     return reject(stop_index_.contains(id) ? Status::NotModifiable : Status::UnknownOrder);
   }
@@ -398,14 +398,14 @@ std::optional<Price> OrderBook::best_ask() const {
 }
 
 std::optional<OrderInfo> OrderBook::find(OrderId id) const {
-  const Slot slot = index_.find(id);
+  const Slot slot = slot_of(id);
   if (slot == kNone) return std::nullopt;
   const Order& order = pool_[slot];
   return OrderInfo{order.side, order.price, order.quantity + order.hidden};
 }
 
 std::optional<TraderId> OrderBook::owner(OrderId id) const {
-  const Slot slot = index_.find(id);
+  const Slot slot = slot_of(id);
   if (slot != kNone) return pool_[slot].trader;
   const auto stop = stop_index_.find(id);
   if (stop == stop_index_.end()) return std::nullopt;
@@ -463,7 +463,7 @@ OrderBook OrderBook::load(std::span<const SavedOrder> resting, std::span<const N
     if (!valid || book.exists(order.id)) throw std::invalid_argument("bad resting order");
     book.rest(order, order.quantity);
     // rest() shows a full slice; part of this one had already traded.
-    Order& entry = book.pool_[book.index_.find(order.id)];
+    Order& entry = book.pool_[book.slot_of(order.id)];
     const Quantity traded = entry.quantity - displayed;
     entry.quantity -= traded;
     entry.hidden += traded;
@@ -626,7 +626,7 @@ void OrderBook::detach(Slot slot) {
 
 void OrderBook::unlink(Slot slot) {
   detach(slot);
-  index_.erase(pool_[slot].id);
+  index_.erase(pool_[slot].id, slot);
   pool_[slot].next = std::exchange(free_.head, slot);
 }
 

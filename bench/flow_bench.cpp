@@ -91,8 +91,11 @@ void run(const std::vector<Op>& ops, std::size_t count, bool reserve) {
     kinds[static_cast<std::size_t>(op.kind)].push_back(
         std::chrono::nanoseconds(Clock::now() - start).count());
   }
-  const std::array names{"rest", "limit", "take", "cancel", "reduce"};
-  for (std::size_t k = 1; k < kinds.size(); ++k) {
+  std::vector<std::int64_t> any;  // every operation, whatever its kind
+  for (const auto& ns : kinds) any.insert(any.end(), ns.begin(), ns.end());
+  kinds[0] = std::move(any);
+  const std::array names{"any", "limit", "take", "cancel", "reduce"};
+  for (std::size_t k = 0; k < kinds.size(); ++k) {
     auto& ns = kinds[k];
     if (ns.empty()) continue;
     std::sort(ns.begin(), ns.end());

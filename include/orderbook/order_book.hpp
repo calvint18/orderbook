@@ -272,6 +272,10 @@ class OrderBook {
   };
   using Stops = std::map<StopKey, NewOrder, StopOrder>;
 
+  // Where a resting order is, or kNone.
+  Slot slot_of(OrderId id) const {
+    return index_.find(id, [&](Slot slot) { return pool_[slot].id == id; });
+  }
   bool exists(OrderId id) const;
   bool stop_reached(const NewOrder& order) const;
   void wait(const NewOrder& order);
