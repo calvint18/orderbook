@@ -30,7 +30,7 @@ if(ORDERBOOK_SANITIZE)
 endif()
 
 add_library(orderbook
-  src/backtest.cpp src/exchange_sim.cpp src/fast_path.cpp src/order_session.cpp src/market_sim.cpp src/trading_day.cpp src/exchange.cpp src/itch.cpp src/itch_auction.cpp src/itch_match.cpp src/journal.cpp
+  src/backtest.cpp src/exchange_sim.cpp src/fast_path.cpp src/order_session.cpp src/market_sim.cpp src/trading_day.cpp src/exchange.cpp src/itch.cpp src/itch_auction.cpp src/itch_match.cpp src/journal.cpp src/pair_arbitrage.cpp
   src/order_book.cpp)
 target_include_directories(orderbook PUBLIC include)
 
@@ -63,6 +63,9 @@ target_link_libraries(signal_backtest PRIVATE orderbook)
 
 add_executable(queue_backtest src/queue_backtest_main.cpp)
 target_link_libraries(queue_backtest PRIVATE orderbook)
+
+add_executable(pair_arbitrage src/pair_arbitrage_main.cpp)
+target_link_libraries(pair_arbitrage PRIVATE orderbook)
 
 add_executable(itch_filter src/itch_filter_main.cpp)
 target_link_libraries(itch_filter PRIVATE orderbook)
@@ -98,7 +101,7 @@ add_executable(id_map_test tests/id_map_test.cpp)
 target_link_libraries(id_map_test PRIVATE orderbook)
 add_test(NAME id_map COMMAND id_map_test)
 
-foreach(name feed_book risk fast_path queue_backtest)
+foreach(name feed_book risk fast_path queue_backtest pair_arbitrage)
   add_executable(${name}_test tests/${name}_test.cpp)
   target_link_libraries(${name}_test PRIVATE orderbook)
   add_test(NAME ${name} COMMAND ${name}_test)
@@ -179,3 +182,11 @@ endif()
 add_test(NAME cli COMMAND ${CMAKE_COMMAND}
   -DCLI=$<TARGET_FILE:orderbook_cli> -DDIR=${CMAKE_SOURCE_DIR}/tests
   -P ${CMAKE_SOURCE_DIR}/tests/cli_test.cmake)
+
+set(number 0)
+foreach(bad "nan;A/B" "1x;A/B" "1;AB" "1;A/A")
+  math(EXPR number "${number} + 1")
+  add_test(NAME pair_arbitrage_refuses_${number} COMMAND pair_arbitrage - ${bad})
+  set_tests_properties(pair_arbitrage_refuses_${number} PROPERTIES
+    PASS_REGULAR_EXPRESSION "usage: pair_arbitrage|not a pair")
+endforeach()

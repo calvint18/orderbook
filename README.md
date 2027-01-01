@@ -299,6 +299,38 @@ losses of always quoting, mostly by trading much less, but has not shown a profi
 Ten of these days are from 2019 to 2021 and lost $11,008; the two from 2026 made
 $9,442, too few to say more. [Every day is here](research/unseen_days.md).
 
+### Arbitrage between near-identical securities
+
+SPY and IVV hold the same 500 companies, so when one gets cheap against the other
+you can buy it and sell the other. `pair_arbitrage` tries this on 18 such pairs,
+for orders that take from 0 to 500 ms to arrive:
+
+```sh
+gunzip -c day.gz | ./build/pair_arbitrage - 0.5 SPY/IVV GOOG/GOOGL IBIT/FBTC
+```
+
+It did not make money. Profit after fees for all 18 pairs and a whole day, wanting
+at least 0.5 basis points after costs, with up to $25,000 in each security:
+
+| Delay | 9 Dec 2025 | 8 Dec 2025 |
+|---|---|---|
+| none | -$33 | -$130 |
+| 100 us | -$132 | -$225 |
+| 1 ms | -$195 | -$205 |
+| 100 ms | -$214 | -$198 |
+
+- Six settings were tried on December 9. The one that made money with a 100 ms delay
+  ($11 on 4 trades) was written down as the rule for December 8, before that day was
+  opened. There it lost $21 on 8 trades, too few to count either way. All the others
+  lost too. [`research/pair_arbitrage.md`](research/pair_arbitrage.md) has the rule
+  and every result.
+- All the gaps it saw at that setting on December 9 added up to about $220, with no
+  delay at all. Spreads, fees and drift while holding cost more than that.
+- This is the simplest version. It sees only Nasdaq's prices, always pays the spread,
+  and cannot create or redeem fund shares, as the large firms can. It also leaves out
+  borrowing costs, FINRA's small fee on sales, and the SEC's, which was zero on these
+  two days but has been $20.60 per million since April 2026.
+
 ## From market data to an order
 
 `FastPath` does everything in between: the book, the signals, the fill model, the
