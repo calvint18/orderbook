@@ -119,9 +119,11 @@ struct AuctionFeed {
     send(header('C', 9) + number(id, 8) + number(shares, 4) + number(1, 8) + 'N' +
          number(static_cast<std::uint64_t>(price), 4));
   }
-  void auction(std::uint64_t shares, Price price) {
+  void remove(OrderId id, std::uint64_t time) { send(header('D', time) + number(id, 8)); }
+  void restrict_short_sales(char action) { send(header('Y', 6) + "TEST    " + action); }
+  void auction(std::uint64_t shares, Price price, char type = 'O') {
     const std::string p = number(static_cast<std::uint64_t>(price), 4);
-    send(header('Q', 9) + number(shares, 8) + "TEST    " + p + number(2, 8) + 'O');
+    send(header('Q', 9) + number(shares, 8) + "TEST    " + p + number(2, 8) + type);
   }
   ItchAuctionCheck check;
 };
@@ -141,6 +143,119 @@ void compares_auctions() {
     const auto& stats = feed.check.stats().at('O');
     CHECK(stats.auctions == 1 && stats.visible_orders == 2);
     CHECK(stats.same_fills == (wrong ? 0u : 1u));
+    CHECK(stats.same_without_withheld == stats.same_fills);  // nothing was withheld
+  }
+}
+
+// Two buys and a cheap sell, but Nasdaq trades only the first buy and deletes the
+// sell. A restriction on short sales explains that, and nothing else does.
+void leaves_out_withheld_short_sales() {
+  struct Case {
+    char restriction = '1', type = 'H';
+    std::uint64_t deleted = 2'000'000 + 9;  // the last moment that counts
+    OrderId first = 1;                      // the buy that trades
+    bool explained = true;
+  };
+  for (const Case& c : {Case{}, Case{.restriction = '2'}, Case{.restriction = '0', .explained = false},
+                        Case{.type = 'C', .explained = false},
+                        Case{.deleted = 2'000'000 + 10, .explained = false},
+                        Case{.first = 2, .explained = false}}) {
+    AuctionFeed feed;
+    feed.add(1, 'B', 100, 50);
+    feed.add(2, 'B', 100, 50);
+    feed.add(3, 'S', 100, 40);
+    feed.restrict_short_sales(c.restriction);
+    feed.fill(c.first, 100, 50);
+    feed.auction(100, 50, c.type);
+    feed.remove(3, c.deleted);
+    feed.check.finish();
+    const auto& stats = feed.check.stats().at(c.type);
+    CHECK(stats.auctions == 1 && stats.same_fills == 0);  // the plain count never changes
+    CHECK(stats.same_without_withheld == (c.explained ? 1u : 0u));
+    CHECK(stats.withheld == (c.explained || c.first == 2 ? 1u : 0u));
+  }
+}
+
+// The same rule leaves everything else alone.
+void keeps_other_orders_in() {
+  {  // a buy that was skipped
+    AuctionFeed feed;
+    feed.add(1, 'S', 100, 50);
+    feed.add(2, 'S', 100, 50);
+    feed.add(3, 'B', 100, 50);
+    feed.add(4, 'B', 100, 50);
+    feed.restrict_short_sales('1');
+    feed.fill(1, 100, 50);
+    feed.fill(4, 100, 50);
+    feed.auction(100, 50, 'H');
+    feed.remove(3, 10);
+    feed.check.finish();
+    const auto& stats = feed.check.stats().at('H');
+    CHECK(stats.same_fills == 0 && stats.withheld == 0 && stats.same_without_withheld == 0);
+  }
+  {  // sells that a normal auction leaves over: too expensive, and last in the queue
+    AuctionFeed feed;
+    feed.add(1, 'B', 100, 50);
+    feed.add(2, 'S', 150, 50);  // 50 are left over
+    feed.add(3, 'S', 100, 50);
+    feed.add(4, 'S', 100, 60);
+    feed.restrict_short_sales('1');
+    feed.fill(1, 100, 50);
+    feed.fill(2, 100, 50);
+    feed.auction(100, 50, 'H');
+    feed.remove(2, 10);
+    feed.remove(3, 10);
+    feed.remove(4, 10);
+    feed.check.finish();
+    const auto& stats = feed.check.stats().at('H');
+    CHECK(stats.same_fills == 1 && stats.withheld == 0 && stats.same_without_withheld == 1);
+  }
+  {  // one that is skipped in its turn, at the auction price
+    AuctionFeed feed;
+    feed.add(1, 'B', 100, 50);
+    feed.add(2, 'S', 100, 50);
+    feed.add(3, 'S', 100, 50);
+    feed.restrict_short_sales('1');
+    feed.fill(1, 100, 50);
+    feed.fill(3, 100, 50);
+    feed.auction(100, 50, 'H');
+    feed.remove(2, 10);
+    feed.check.finish();
+    const auto& stats = feed.check.stats().at('H');
+    CHECK(stats.same_fills == 0 && stats.withheld == 1 && stats.same_without_withheld == 1);
+  }
+  {  // the same, but only seen once a cheaper one is out: that moves the price to 45
+    AuctionFeed feed;
+    feed.add(1, 'B', 100, 50);
+    feed.add(2, 'B', 100, 45);
+    feed.add(3, 'S', 200, 40);
+    feed.add(4, 'S', 100, 50);
+    feed.add(5, 'S', 100, 50);
+    feed.restrict_short_sales('1');
+    feed.fill(1, 100, 50);
+    feed.fill(5, 100, 50);
+    feed.auction(100, 50, 'H');
+    feed.remove(3, 10);
+    feed.remove(4, 10);
+    feed.check.finish();
+    const auto& stats = feed.check.stats().at('H');
+    CHECK(stats.same_fills == 0 && stats.withheld == 2 && stats.same_without_withheld == 1);
+  }
+  {  // partly filled: what is left does not count as cheap any more
+    AuctionFeed feed;
+    feed.add(1, 'B', 100, 50);
+    feed.add(2, 'B', 100, 45);
+    feed.add(3, 'S', 100, 40);
+    feed.add(4, 'S', 50, 45);
+    feed.restrict_short_sales('1');
+    feed.fill(1, 100, 50);
+    feed.fill(4, 50, 50);
+    feed.fill(3, 10, 50);
+    feed.auction(100, 50, 'H');
+    feed.remove(3, 10);
+    feed.check.finish();
+    const auto& stats = feed.check.stats().at('H');
+    CHECK(stats.same_fills == 0 && stats.withheld == 1 && stats.same_without_withheld == 1);
   }
 }
 
@@ -152,5 +267,7 @@ int main() {
   fills_when_traded_through();
   changes_take_time();
   compares_auctions();
+  leaves_out_withheld_short_sales();
+  keeps_other_orders_in();
   std::cout << "market tests passed\n";
 }

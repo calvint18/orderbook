@@ -40,6 +40,11 @@ int main(int argc, char** argv) {
               << "  same price in " << s.same_price << ", largest difference $"
               << static_cast<double>(s.largest_price_difference) / 10'000 << '\n'
               << "  orders with a better limit than displayed: " << s.moved << '\n';
+    if (s.withheld > 0) {
+      std::cout << "  without " << s.withheld
+                << " sell orders withheld while short sales were restricted: same fills in "
+                << s.same_without_withheld << '\n';
+    }
   }
   if (!complete) std::cerr << "warning: input is truncated\n";
   return complete && same ? 0 : 1;

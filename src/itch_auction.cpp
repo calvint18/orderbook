@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
+#include <set>
 #include <sstream>
+#include <utility>
 
 namespace orderbook {
 namespace {
@@ -16,6 +18,47 @@ std::uint64_t big_endian(std::span<const unsigned char> bytes) {
 
 // Fills of an auction are all listed within this time.
 constexpr std::uint64_t kWait = 100'000'000;
+// Orders that a restriction kept out are deleted within this time.
+constexpr std::uint64_t kWithheld = 2'000'000;
+
+using Fills = std::map<OrderId, Quantity>;
+
+struct Held {
+  std::optional<AuctionPrice> price;
+  Fills filled;  // visible orders only
+};
+
+// Adds the unseen shares, which are the auction's size less `visible` on each
+// side, as market orders, and holds the auction.
+Held hold(OrderBook book, const ItchAuction& auction, const std::uint64_t (&visible)[2]) {
+  book.open_auction();
+  OrderId next = std::numeric_limits<OrderId>::max();
+  constexpr std::uint64_t kLargest = std::numeric_limits<Quantity>::max();
+  for (const Side side : {Side::Buy, Side::Sell}) {
+    const std::uint64_t shown = visible[static_cast<int>(side)];
+    std::uint64_t unseen = auction.shares - std::min(auction.shares, shown);
+    for (; unseen > 0; unseen -= std::min(unseen, kLargest)) {
+      book.add(next--, side, OrderType::Market, 0,
+               static_cast<Quantity>(std::min(unseen, kLargest)));
+    }
+  }
+  const AuctionResult result = book.close_auction(auction.price);
+  Held out{result.price, {}};
+  for (const Trade& trade : result.result.trades) {
+    if (trade.maker <= next) out.filled[trade.maker] += trade.quantity;
+    if (trade.taker <= next) out.filled[trade.taker] += trade.quantity;
+  }
+  return out;
+}
+
+Quantity shares_of(const Fills& fills, OrderId id) {
+  const auto found = fills.find(id);
+  return found == fills.end() ? 0 : found->second;
+}
+
+bool matches(const Held& held, const ItchAuction& auction, const Fills& filled) {
+  return held.price && held.price->volume == auction.shares && held.filled == filled;
+}
 
 }  // namespace
 
@@ -40,28 +83,34 @@ void ItchAuctionCheck::message(std::span<const unsigned char> bytes) {
     pending_.erase(pending);
     pending = pending_.end();
   }
-  const auto book_now = [&] {
-    return locate < replay_.stocks().size() ? replay_.stocks()[locate].book : OrderBook();
-  };
+  if (bytes[0] == 'Y' && bytes.size() >= 20) restricted_[locate] = bytes[19] != '0';
+  if (bytes[0] == 'D' && bytes.size() >= 19 && pending != pending_.end()) {
+    pending->second.deleted[big_endian(bytes.subspan(11, 8))] = time;
+  }
 
   if (const auto auction = decode_auction(bytes)) {
     if (auction->shares == 0) return;
-    if (pending == pending_.end()) {
-      pending = pending_.emplace(locate, Pending{time, {}, book_now(), {}}).first;
-    }
-    pending->second.auction = auction;
+    begin(locate, time).auction = auction;
     return;
   }
   // Trades that a total includes are marked as not printable.
   if (bytes.size() >= 36 && bytes[0] == 'C' && bytes[31] == 'N') {
     if (const auto event = decode_itch(bytes)) {
-      if (pending == pending_.end()) {
-        pending = pending_.emplace(locate, Pending{time, {}, book_now(), {}}).first;
-      }
-      pending->second.filled[event->id] += event->shares;
+      begin(locate, time).filled[event->id] += event->shares;
     }
   }
   replay_.message(bytes);
+}
+
+// The pending auction of a stock, or a new one with the book as it is now.
+ItchAuctionCheck::Pending& ItchAuctionCheck::begin(std::uint16_t locate, std::uint64_t time) {
+  const auto [at, added] = pending_.try_emplace(locate);
+  if (added) {
+    at->second.time = time;
+    if (locate < replay_.stocks().size()) at->second.book = replay_.stocks()[locate].book;
+    at->second.restricted = restricted_[locate];
+  }
+  return at->second;
 }
 
 void ItchAuctionCheck::finish() {
@@ -91,35 +140,52 @@ void ItchAuctionCheck::check(Pending& pending) {
     ++s.moved;
   }
 
-  OrderBook book = pending.book;
-  book.open_auction();
-  OrderId next = std::numeric_limits<OrderId>::max();
-  constexpr std::uint64_t kLargest = std::numeric_limits<Quantity>::max();
-  for (const Side side : {Side::Buy, Side::Sell}) {
-    const std::uint64_t shown = visible[static_cast<int>(side)];
-    std::uint64_t unseen = auction.shares - std::min(auction.shares, shown);
-    for (; unseen > 0; unseen -= std::min(unseen, kLargest)) {
-      book.add(next--, side, OrderType::Market, 0,
-               static_cast<Quantity>(std::min(unseen, kLargest)));
-    }
-  }
-  const AuctionResult result = book.close_auction(auction.price);
+  const Held held = hold(pending.book, auction, visible);
+  const bool same = matches(held, auction, pending.filled);
+  const bool same_price = held.price && held.price->price == auction.price;
 
-  std::map<OrderId, Quantity> filled;
-  for (const Trade& trade : result.result.trades) {
-    if (trade.maker <= next) filled[trade.maker] += trade.quantity;
-    if (trade.taker <= next) filled[trade.taker] += trade.quantity;
+  bool same_without = same;
+  if (auction.type == 'H' && pending.restricted) {
+    // Leaving orders out changes who should have traded, so look again until
+    // there are no more of them.
+    OrderBook book = pending.book;
+    Held now = held;
+    std::set<OrderId> withheld;
+    std::size_t before = 0;
+    do {
+      before = withheld.size();
+      for (const SavedOrder& saved : pending.book.resting_orders()) {
+        NewOrder order = saved.order;
+        const auto deleted = pending.deleted.find(order.id);
+        if (order.side == Side::Buy || order.price > auction.price ||
+            deleted == pending.deleted.end() || deleted->second > auction.time + kWithheld) {
+          continue;
+        }
+        // At the auction price itself, having to wait is normal, unless its place
+        // in the queue would have given the order more.
+        const Quantity traded = shares_of(pending.filled, order.id);
+        if (order.price == auction.price && shares_of(now.filled, order.id) <= traded) continue;
+        if (!withheld.insert(order.id).second) continue;
+        book.cancel(order.id);
+        if (traded == 0) continue;
+        // It did trade, so it stays, but at the auction price and not ahead of
+        // better ones. Of the auctions checked so far, only one needs this.
+        order.price = auction.price;
+        book.restore(order);
+      }
+      now = hold(book, auction, visible);
+    } while (withheld.size() > before);
+    s.withheld += withheld.size();
+    same_without = matches(now, auction, pending.filled);
   }
-  const bool same_price = result.price && result.price->price == auction.price;
-  const bool same_volume = result.price && result.price->volume == auction.shares;
-  const bool same = same_volume && filled == pending.filled;
 
   ++s.auctions;
   s.same_fills += same;
+  s.same_without_withheld += same_without;
   s.same_price += same_price;
-  if (result.price) {
+  if (held.price) {
     s.largest_price_difference = std::max(s.largest_price_difference,
-                                          std::abs(result.price->price - auction.price));
+                                          std::abs(held.price->price - auction.price));
   }
   s.shares += auction.shares;
   s.with_visible += !pending.filled.empty();
@@ -132,9 +198,9 @@ void ItchAuctionCheck::check(Pending& pending) {
       << " type " << auction.type << " at " << auction.time << "\n  Nasdaq: " << auction.shares
       << " @ " << auction.price << ", visible buys " << visible[0] << " sells " << visible[1]
       << " in " << pending.filled.size() << " orders";
-  if (result.price) {
-    out << "\n  engine: " << result.price->volume << " @ " << result.price->price
-        << ", imbalance " << result.price->imbalance << ", visible orders " << filled.size();
+  if (held.price) {
+    out << "\n  engine: " << held.price->volume << " @ " << held.price->price
+        << ", imbalance " << held.price->imbalance << ", visible orders " << held.filled.size();
   }
   const auto bid = pending.book.best_bid();
   const auto ask = pending.book.best_ask();
