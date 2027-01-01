@@ -24,6 +24,7 @@ using namespace orderbook;
 namespace {
 
 constexpr std::uint64_t kMs = 1'000'000;
+constexpr std::size_t kMostRequests = 64;  // at a time
 volatile std::sig_atomic_t stop_asked = 0;
 
 int run(int argc, char** argv) {
@@ -45,7 +46,7 @@ int run(int argc, char** argv) {
   Socket line;
   bool connecting = false;
   std::uint64_t logins = 0, requests = 0, sent = 0;
-  std::uint64_t next_try = 0, next_request = 0, stopping = 0;
+  std::uint64_t next_try = 0, next_request = 0, asked_from = 0, stopping = 0;
   std::uint64_t good_until = 0;  // when the market data was last complete; 0 before the first packet
   std::signal(SIGINT, [](int) { stop_asked = 1; });
   std::signal(SIGTERM, [](int) { stop_asked = 1; });
@@ -106,13 +107,21 @@ int run(int argc, char** argv) {
       receive_packets(data, [&](std::span<const unsigned char> b, const sockaddr_in&) { feed.receive(b, handle); });
       if (!feed.behind() || good_until == 0) good_until = now;
     }
-    if (line.open() && !connecting && (!send_some(line, session.output) || !session.tick(now))) hang_up(now);
+    // After the end of the day the connection stays open until all market data is
+    // here: the exchange takes its closing as a sign that nothing is missing.
+    if (line.open() && !connecting && !session.ended() && (!send_some(line, session.output) || !session.tick(now))) {
+      hang_up(now);
+    }
 
     if (feed.behind() && now >= next_request) {
-      const Bytes request = feed.request();
-      sendto(data.fd(), request.data(), request.size(), 0, reinterpret_cast<const sockaddr*>(&requests_to), sizeof requests_to);
-      ++requests;
-      next_request = now + kMs;
+      for (const Bytes& request : feed.requests(kMostRequests)) {
+        sendto(data.fd(), request.data(), request.size(), 0, reinterpret_cast<const sockaddr*>(&requests_to), sizeof requests_to);
+        ++requests;
+      }
+      // Time for the answers to arrive, before it asks again for what is still missing.
+      const bool progress = feed.next() != asked_from;
+      asked_from = feed.next();
+      next_request = now + (progress ? 1 : 20) * kMs;
     }
     // Silence is as bad as missing messages: there is a heartbeat every second.
     if (!stopping && (stop_asked || (good_until && now > good_until + 5000 * kMs))) {

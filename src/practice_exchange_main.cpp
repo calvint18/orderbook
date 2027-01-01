@@ -50,6 +50,7 @@ int run(int argc, char** argv) {
   const std::uint64_t start = now_ns();
   const std::uint64_t open = 571 * kMinute;  // 9:31, and from there in real time
   std::uint64_t next_step = start, next_heartbeat = start, next_cut = start + cut * kMs, closing = 0;
+  std::uint64_t last_heard = start;  // from the trader, about orders
   exchange.open(open);
   for (;;) {
     pollfd polls[] = {{listener.fd(), POLLIN, 0}, {requests.fd(), POLLIN, 0}, {client.fd(), POLLIN, 0}};
@@ -65,10 +66,11 @@ int run(int argc, char** argv) {
         client = std::move(next);
         client.no_delay();
         exchange.connected();
+        last_heard = now;
       }
-    } else if (client.open() && polls[2].revents &&
-               !receive_some(client, [&](std::span<const unsigned char> b) { exchange.receive(b, time); })) {
-      drop_client();
+    } else if (client.open() && polls[2].revents) {
+      last_heard = now;
+      if (!receive_some(client, [&](std::span<const unsigned char> b) { exchange.receive(b, time); })) drop_client();
     }
     receive_packets(requests, [&](std::span<const unsigned char> b, const sockaddr_in& from) {
       const Bytes answer = feed.answer(b);
@@ -90,7 +92,9 @@ int run(int argc, char** argv) {
       next_cut = now + random() % (2 * cut) * kMs + kMs;
     }
     const std::uint64_t waited = closing ? now - closing : 0;
-    if (waited > 500 * kMs && (exchange.open_orders() == 0 || waited > 5000 * kMs)) break;
+    // A trader that was cut off has to come back and find out what became of its orders.
+    const bool settled = now > last_heard + (client.open() ? 500 : 2000) * kMs;
+    if (waited > 500 * kMs && ((exchange.open_orders() == 0 && settled) || waited > 5000 * kMs)) break;
   }
 
   // The day is over. Keep answering requests until the trader has everything.

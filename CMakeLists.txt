@@ -98,7 +98,7 @@ add_executable(id_map_test tests/id_map_test.cpp)
 target_link_libraries(id_map_test PRIVATE orderbook)
 add_test(NAME id_map COMMAND id_map_test)
 
-foreach(name feed_book risk fast_path queue_backtest)
+foreach(name feed_book risk fast_path mold queue_backtest)
   add_executable(${name}_test tests/${name}_test.cpp)
   target_link_libraries(${name}_test PRIVATE orderbook)
   add_test(NAME ${name} COMMAND ${name}_test)

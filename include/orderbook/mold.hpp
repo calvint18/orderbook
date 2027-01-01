@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <vector>
 
 #include "orderbook/soup.hpp"
 
@@ -102,16 +103,32 @@ class Receiver {
   }
 
   bool behind() const { return known_ > next_; }
-  // Asks for the first missing messages.
-  Bytes request() const {
-    const std::uint64_t until = held_.empty() ? known_ : held_.begin()->first;
-    return header(session_, next_, static_cast<std::uint16_t>(std::min<std::uint64_t>(until - next_, 0xfffe)));
+  // Asks for the missing messages, oldest first: one request for each gap, and
+  // more for a long one, as each answer is a single packet. Waiting for one answer
+  // at a time is not enough: if packets get lost faster than answers come back,
+  // the receiver never catches up.
+  std::vector<Bytes> requests(std::size_t most) const {
+    std::vector<Bytes> out;
+    std::uint64_t from = next_;
+    const auto ask = [&](std::uint64_t until) {
+      for (; from < until && out.size() < most; from = std::min(from + kPerRequest, until)) {
+        out.push_back(header(session_, from, static_cast<std::uint16_t>(std::min(until - from, kPerRequest))));
+      }
+    };
+    for (const auto& [sequence, packet] : held_) {
+      if (out.size() == most) return out;
+      ask(sequence);
+      from = std::max(from, sequence + fast_itch::load<std::uint16_t>(&packet[18]));
+    }
+    ask(known_);
+    return out;
   }
   bool ended() const { return end_ != 0 && next_ >= end_; }
   std::uint64_t next() const { return next_; }
 
  private:
   static constexpr std::size_t kMaxHeld = 10'000;
+  static constexpr std::uint64_t kPerRequest = 30;  // about as many as fit in one packet
 
   template <class Handle>
   void open(std::span<const unsigned char> packet, std::uint64_t sequence, std::uint16_t count,
