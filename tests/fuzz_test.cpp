@@ -21,12 +21,16 @@ class NaiveBook {
   };
 
  public:
+  static Quantity slices(Quantity quantity, Quantity display) {
+    return quantity / display + (quantity % display != 0);
+  }
+
   Result add(const NewOrder& order) {
     Result r;
     if (order.quantity == 0) r.status = Status::InvalidQuantity;
     else if (find(order.id) || find_stop(order.id) != stops_.end()) r.status = Status::DuplicateId;
     else if (order.display &&
-             (order.quantity / order.display > kMaxIcebergSlices ||
+             (slices(order.quantity, order.display) > kMaxIcebergSlices ||
               order.type == OrderType::Market || order.type == OrderType::IOC ||
               order.type == OrderType::FOK || order.type == OrderType::Stop)) {
       r.status = Status::InvalidDisplay;
@@ -219,7 +223,7 @@ class NaiveBook {
       e->shown = std::min(e->shown, quantity);
       return r;
     }
-    if (e->display && quantity / e->display > kMaxIcebergSlices) {
+    if (e->display && slices(quantity, e->display) > kMaxIcebergSlices) {
       r.status = Status::InvalidDisplay;
       return r;
     }
@@ -248,7 +252,7 @@ class NaiveBook {
   }
 
   const std::vector<Entry>& orders() const { return orders_; }
-  std::size_t waiting_stops() const { return stops_.size(); }
+  const std::vector<NewOrder>& stops() const { return stops_; }
   bool in_auction() const { return auction_; }
   std::optional<Price> last_trade() const { return last_; }
 
@@ -419,7 +423,8 @@ int main(int argc, char** argv) {
       CHECK(book.depth(Side::Buy) == model.depth(Side::Buy));
       CHECK(book.depth(Side::Sell) == model.depth(Side::Sell));
       CHECK(book.size() == model.orders().size());
-      CHECK(book.waiting_stops() == model.waiting_stops());
+      CHECK(book.waiting_stops() == model.stops().size());
+      for (const NewOrder& stop : model.stops()) CHECK(book.owner(stop.id) == stop.trader);
       CHECK(book.last_trade() == model.last_trade());
       for (const auto& e : model.orders()) {
         CHECK((book.find(e.id) == OrderInfo{e.side, e.price, e.quantity}));

@@ -39,7 +39,7 @@ constexpr Price market_price(Side side) { return side == Side::Buy ? kHighest : 
 bool auction_only(OrderType type) { return type == OrderType::Market || type == OrderType::IOC; }
 
 bool valid_display(Quantity display, Quantity quantity) {
-  return display == 0 || quantity / display <= kMaxIcebergSlices;
+  return display == 0 || quantity <= TotalQuantity{display} * kMaxIcebergSlices;
 }
 
 bool may_rest(OrderType type) {
